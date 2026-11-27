@@ -1,5 +1,6 @@
 /**
- * WebGL 1 renderer for the estimated facial surface, using a real depth buffer.
+ * WebGL renderer (WebGL2 when available, else WebGL 1) for the estimated facial
+ * surface, using a real depth buffer. Shaders are GLSL ES 1.00 in both cases.
  * Positions are orthographic NDC (x right, y up, smaller z nearer the camera),
  * normals face the camera (negative z frontally), and all UVs use image y down.
  * Textures are projected from both input portraits; no hidden profile is made up.
@@ -8,7 +9,23 @@ export class Surface3DRenderError extends Error {
   constructor(code, message) { super(message); this.name='Surface3DRenderError'; this.code=code; }
 }
 
-const VERTEX_SOURCE=`
+// C14: texture coordinates travel in highp when the fragment stage has it.
+// mediump is FP16 on iPhone: a coordinate near 1 is then quantized to 1/2048,
+// about 0.4 texel of a 768 px portrait. The macro is defined identically in
+// both stages, so the varying precisions always match.
+export const FIX_UV_HIGHP=true;
+// C14: photographs (768 px) are minified to 384-512 px. WebGL2 builds mipmaps
+// for these non-power-of-two textures; WebGL1 cannot, so each photograph is
+// first reduced to the output size with the 2D canvas filter.
+export const FIX_TEXTURE_MIPMAPS=true;
+const UV_PRECISION=FIX_UV_HIGHP?`
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+#define UV_PRECISION highp
+#else
+#define UV_PRECISION mediump
+#endif`:'\n#define UV_PRECISION mediump';
+
+const VERTEX_SOURCE=`${UV_PRECISION}
 attribute vec3 aPosition;
 attribute vec3 aNormal;
 attribute vec2 aUvA;
@@ -16,9 +33,9 @@ attribute vec2 aUvB;
 attribute vec2 aMixUv;
 attribute float aCavity;
 varying mediump vec3 vNormal;
-varying mediump vec2 vUvA;
-varying mediump vec2 vUvB;
-varying mediump vec2 vMixUv;
+varying UV_PRECISION vec2 vUvA;
+varying UV_PRECISION vec2 vUvB;
+varying UV_PRECISION vec2 vMixUv;
 varying mediump float vCavity;
 void main(){
   gl_Position=vec4(aPosition,1.0);
@@ -26,7 +43,7 @@ void main(){
   vUvA=aUvA;vUvB=aUvB;vMixUv=aMixUv;vCavity=aCavity;
 }`;
 
-const FRAGMENT_SOURCE=`
+const FRAGMENT_SOURCE=`${UV_PRECISION}
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
@@ -39,9 +56,9 @@ uniform float uMix;
 uniform float uHasMixMap;
 uniform float uClay;
 varying mediump vec3 vNormal;
-varying mediump vec2 vUvA;
-varying mediump vec2 vUvB;
-varying mediump vec2 vMixUv;
+varying UV_PRECISION vec2 vUvA;
+varying UV_PRECISION vec2 vUvB;
+varying UV_PRECISION vec2 vMixUv;
 varying mediump float vCavity;
 vec3 toLinear(vec3 c){
   return mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),c));
@@ -144,11 +161,24 @@ function textureParameters(gl){
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
 }
 
-function uploadTexture(gl,texture,source,unit){
+function uploadTexture(gl,texture,source,unit,{mipmaps=false}={}){
   gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,texture);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
   textureParameters(gl);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);
+  if(mipmaps){gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR)}
+}
+const isWebGL2=gl=>typeof WebGL2RenderingContext!=='undefined'&&gl instanceof WebGL2RenderingContext;
+// WebGL1 fallback: a photograph larger than 1.25 times the output is reduced
+// once per source and output size. Returns the source itself otherwise.
+function reducedSource(source,size,cache,canvasFactory){
+  const [width,height]=sourceSize(source);if(!(Math.max(width,height)>size*1.25))return source;
+  const scale=size/Math.max(width,height),w=Math.max(1,Math.round(width*scale)),h=Math.max(1,Math.round(height*scale));
+  const hit=cache.get(source);if(hit&&hit.width===w&&hit.height===h&&hit.sourceWidth===width&&hit.sourceHeight===height&&hit.version===cache.version)return hit.canvas;
+  const canvas=hit?.canvas||canvasFactory();if(!canvas)return source;canvas.width=w;canvas.height=h;
+  const context=canvas.getContext?.('2d');if(!context)return source;
+  context.imageSmoothingEnabled=true;context.imageSmoothingQuality='high';context.clearRect(0,0,w,h);context.drawImage(source,0,0,w,h);
+  cache.set(source,{canvas,width:w,height:h,sourceWidth:width,sourceHeight:height,version:cache.version});return canvas;
 }
 
 function uploadAttribute(gl,resources,name,data,dimensions,{stable=false}={}){
@@ -179,7 +209,8 @@ export function createSurface3DRenderer({canvasFactory,onContextChange}={}){
       const factory=canvasFactory||(()=>globalThis.document?.createElement('canvas'));
       canvas=factory();if(!canvas)fail('UNAVAILABLE','WebGL 3D indisponible dans cet environnement.');
       const attributes={alpha:false,depth:true,stencil:false,antialias:true,premultipliedAlpha:false,preserveDrawingBuffer:true};
-      try{gl=canvas.getContext('webgl',attributes)||canvas.getContext('experimental-webgl',attributes)}catch(error){fail('UNAVAILABLE',`WebGL 3D indisponible : ${error.message}`)}
+      // C14: WebGL2 runs the same GLSL ES 1.00 shaders and allows NPOT mipmaps.
+      try{gl=(FIX_TEXTURE_MIPMAPS&&canvas.getContext('webgl2',attributes))||canvas.getContext('webgl',attributes)||canvas.getContext('experimental-webgl',attributes)}catch(error){fail('UNAVAILABLE',`WebGL 3D indisponible : ${error.message}`)}
       if(!gl)fail('UNAVAILABLE','WebGL 3D indisponible sur cet appareil.');
       canvas.addEventListener('webglcontextlost',onLost);canvas.addEventListener('webglcontextrestored',onRestored);
     }
@@ -209,10 +240,14 @@ export function createSurface3DRenderer({canvasFactory,onContextChange}={}){
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,resources.buffers.Index);
       if(!equalArray(resources.cached.Index,geometry.indices)){gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,geometry.indices,gl.STATIC_DRAW);resources.cached.Index=geometry.indices.slice()}
       if(material==='texture'){
-        const sizes=sources.flatMap(sourceSize),cache=resources.cached;
-        if(textureVersion==null||cache.textureVersion!==textureVersion||cache.sources?.some((source,index)=>source!==sources[index])||!cache.sources||!equalArray(cache.sourceSizes,sizes)){
-          uploadTexture(gl,resources.textures.TextureA,sources[0],0);uploadTexture(gl,resources.textures.TextureB,sources[1],1);
-          cache.textureVersion=textureVersion;cache.sources=sources.slice();cache.sourceSizes=sizes;
+        const sizes=sources.flatMap(sourceSize),cache=resources.cached,mipmaps=FIX_TEXTURE_MIPMAPS&&isWebGL2(gl),reduce=FIX_TEXTURE_MIPMAPS&&!mipmaps;
+        // The reduced WebGL1 copy depends on the output size; WebGL2 mipmaps do not.
+        const target=reduce?size:0;
+        if(textureVersion==null||cache.textureVersion!==textureVersion||cache.sources?.some((source,index)=>source!==sources[index])||!cache.sources||!equalArray(cache.sourceSizes,sizes)||cache.textureTarget!==target){
+          if(reduce){resources.reduced||=new Map();resources.reduced.version=textureVersion==null?NaN:textureVersion}
+          const factory=canvasFactory||(()=>globalThis.document?.createElement('canvas')),upload=source=>reduce?reducedSource(source,size,resources.reduced,factory):source;
+          uploadTexture(gl,resources.textures.TextureA,upload(sources[0]),0,{mipmaps});uploadTexture(gl,resources.textures.TextureB,upload(sources[1]),1,{mipmaps});
+          cache.textureVersion=textureVersion;cache.sources=sources.slice();cache.sourceSizes=sizes;cache.textureTarget=target;
         }
       }
       if(mixMap&&(mixMap.key==null||resources.cached.mixKey!==mixMap.key||resources.cached.mixSource!==mixMap.canvas)){

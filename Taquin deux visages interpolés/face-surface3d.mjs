@@ -63,6 +63,8 @@ const mouthBoundary=[...MOUTH_UPPER,...MOUTH_LOWER.slice(1,-1).reverse()];
 // (5-12 px). The recess is now applied along the camera axis after placement,
 // and the observed cavity ring is substituted exactly at both endpoints.
 export const CAVITY_RECESS_ALONG_CAMERA=true;
+// C14: orient 3D triangles from the canonical model winding (see createFaceSurface3D).
+export const ORIENT_FROM_CANONICAL=true;
 function mouthInterior(points,{recess=true}={}){
  const center=mouthBoundary.reduce((p,id)=>add(p,mul(points[id],1/mouthBoundary.length)),{x:0,y:0,z:0});
  const width=Math.hypot(points[78].x-points[308].x,points[78].y-points[308].y);
@@ -198,7 +200,14 @@ export function createFaceSurface3D(first,second,triangles,{faceOval=[],size=768
  const area=(p,q,r)=>(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
  // Source triangle winding is not assumed. A common orientation is chosen
  // once, so inspection can reveal genuine back-facing parts of the surface.
- const oriented=rawTriangles.map(ids=>{const aa=area(...ids.map(id=>start[id])),bb=area(...ids.map(id=>end[id]));return (Math.abs(aa)>=Math.abs(bb)?aa:bb)<0?[ids[0],ids[2],ids[1]]:ids});
+ // C14: the canonical template gives each landmark triangle its outward side
+ // (front-facing = positive image area here); the larger-endpoint 2D sign used
+ // to flip the triangles seen from behind in a photograph and spoiled the
+ // shading normals. Cavity and iris triangles keep the 2D rule.
+ const oriented=rawTriangles.map(ids=>{
+  const winding=ORIENT_FROM_CANONICAL?canonicalWinding(ids):0;if(winding)return winding>0?[ids[0],ids[2],ids[1]]:ids;
+  const aa=area(...ids.map(id=>start[id])),bb=area(...ids.map(id=>end[id]));return (Math.abs(aa)>=Math.abs(bb)?aa:bb)<0?[ids[0],ids[2],ids[1]]:ids;
+ });
  const indices=Uint16Array.from(oriented.flat());
  const usable=oriented.some(ids=>length(cross(sub(start[ids[1]],start[ids[0]]),sub(start[ids[2]],start[ids[0]])))>1e-12);
  if(!usable)return null;
