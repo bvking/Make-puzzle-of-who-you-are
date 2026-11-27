@@ -4,8 +4,9 @@ Décision de conception du 18 octobre 2026, complétée les 20 et 21 octobre. Li
 [la mission et les critères de réussite](MORPHING_OBJECTIVE.md).
 Les choix ci-dessous sont un programme de développement. Un premier jalon est
 implémenté : géométrie commune du portrait complet, repère de taille/rotation
-partagé, ouvertures ordonnées, régularisation MLS avec garde-fous, sélection
-locale de texture selon la visibilité et extrémités A/B exactes. La fusion
+partagé, ouvertures ordonnées, sélection locale de texture selon la visibilité
+et extrémités A/B exactes. La régularisation MLS a été implémentée mais s'est
+révélée inopérante ; elle est désactivée par défaut (voir § 2). La fusion
 multirésolution et le guidage 3D restent à développer. La visibilité actuelle
 est une heuristique 2D, sans reconstruction des surfaces cachées.
 Voir le [bilan du nouveau moteur](Taquin%20deux%20visages%20interpol%C3%A9s/qa/full-face-engine-2026-10-18.md)
@@ -55,7 +56,20 @@ Pourquoi : la méthode classique déforme les deux sources avant le fondu, ce qu
 fait coïncider les traits. L'application à l'ensemble du visage répond au but
 de changement d'identité. [Référence pédagogique CMU](https://graphics.cs.cmu.edu/courses/15-463/2012_fall/hw/proj4-morph/).
 
-## 2. Déformation retenue : MLS de similarité pour la régularisation
+## 2. Déformation essayée : MLS de similarité pour la régularisation
+
+**Constat de novembre 2026 : inopérante, désactivée par défaut.** Telle
+qu'implémentée, la MLS est linéaire en ses cibles et son gabarit est le milieu
+A/B. La correction vaut donc 4t(1−t)(1−2t)·intensité·(lissé_A − A) : elle est
+nulle à t = 0,5. De plus, la garde réduisait l'intensité de 0,35 à une valeur
+comprise entre 0,0003 et 0,175. Mesure sur les 10 paires publiques et la paire
+de démonstration : aucun sommet ne bouge de plus de 0,38 px à 768 px, et 0 px
+à t = 0,5. Le coût était de 3 à 10 ms de calcul par paire. Le moteur réel est
+donc une interpolation linéaire du maillage dans le repère commun.
+`DEFAULT_MLS_STRENGTH = 0` dans `full-face-morph.mjs` ; l'option `strength > 0`
+ne sert plus qu'aux expériences. Une régularisation utile devrait utiliser un
+gabarit fixe (modèle canonique) et agir là où les repères manquent (front,
+racine des cheveux). Le texte ci-dessous décrit l'intention d'origine.
 
 Prototyper une déformation par **Moving Least Squares de similarité**, pilotée
 par des contrôles sémantiques répartis sur tout le visage. L'évaluer sur une
@@ -144,7 +158,8 @@ indéfiniment alignée sur la pose de A.
 
 1. Constituer la matrice de validation de la mission, vérifier les extrémités et
    établir une référence du moteur complet actuel avec les mêmes entrées.
-2. Mettre en place la géométrie commune, puis comparer la régularisation MLS.
+2. Mettre en place la géométrie commune, puis comparer la régularisation MLS
+   (comparaison faite : effet ≤ 0,38 px, MLS désactivée par défaut).
    Vérifier le mouvement du visage entier et le contour, pas seulement la bouche.
 3. Développer la visibilité des ouvertures et le mélange local des textures.
 4. Comparer la fusion multirésolution à un mélange simple, après déformation.

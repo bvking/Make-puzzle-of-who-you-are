@@ -108,8 +108,16 @@ test('full-face geometry preserves both endpoints and moves semantic controls in
  assert.equal(model.sample(NaN),null);
 });
 
-test('MLS skin regularization is present, reversible and never pins the identity to A',()=>{
- const [a,b]=faces,forward=createFullFaceMorph(a,b,skin,oval),reverse=createFullFaceMorph(b,a,skin,oval);
+test('MLS skin regularization is inactive by default: the path is the linear common-frame interpolation',()=>{
+ // C15: measured at most 0.38 px at 768 px and exactly 0 px at t=0.5 on the
+ // public pairs. The default must not claim a regularization that does nothing.
+ const [a,b]=faces,model=createFullFaceMorph(a,b,skin,oval),baseline=createFullFaceMorph(a,b,skin,oval,{strength:0});
+ assert.equal(model.regularization,0);
+ for(const t of [0,.2,.5,.8,1])assert.deepEqual(model.sample(t).target,baseline.sample(t).target);
+});
+
+test('opt-in MLS skin regularization is present, reversible and never pins the identity to A',()=>{
+ const [a,b]=faces,forward=createFullFaceMorph(a,b,skin,oval,{strength:.35}),reverse=createFullFaceMorph(b,a,skin,oval,{strength:.35});
  assert.ok(forward.regularization>0&&forward.regularization<=.35);
  assert.equal(forward.regularization,reverse.regularization);
  const quarter=forward.sample(.25),controls=new Set(forward.controls);
@@ -120,8 +128,8 @@ test('MLS skin regularization is present, reversible and never pins the identity
  }
 });
 
-test('regularization does not introduce a skin fold relative to the baseline on a dense sampled path',()=>{
- const [a,b]=faces,model=createFullFaceMorph(a,b,skin,oval),unregularized=createFullFaceMorph(a,b,skin,oval,{strength:0});
+test('opt-in regularization does not introduce a skin fold relative to the baseline on a dense sampled path',()=>{
+ const [a,b]=faces,model=createFullFaceMorph(a,b,skin,oval,{strength:.35}),unregularized=createFullFaceMorph(a,b,skin,oval,{strength:0});
  for(let step=0;step<=128;step++){
   const t=step/128,target=model.sample(t).target;
   const baseline=unregularized.sample(t).target;

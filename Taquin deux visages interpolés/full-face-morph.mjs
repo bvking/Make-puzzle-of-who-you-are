@@ -152,7 +152,14 @@ export function assessSampledMorphPath(first,second,triangles,targetAt,{steps=32
  return {valid:true,flipArea:flipped/total,collapseArea:collapsed/total,triangles:entries.length,samples:steps+1};
 }
 
-export function createFullFaceMorph(first,second,skinTriangles,faceOval,{strength=.35,poseNormalization=true,irisAlignment=true}={}){
+// C15: the similarity-MLS "regularization" is linear in its targets and uses
+// the A/B midpoint as template, so its correction is 4t(1-t)(1-2t)*amount*
+// (smoothA-A): exactly zero at t=0.5. Its sampled guard also halved the amount
+// down to 0.0003-0.175. Measured on the ten public pairs and the demo pair, it
+// moved no vertex by more than 0.38 px at 768 px, for 3-10 ms of CPU per model.
+// It is therefore inactive by default; strength>0 keeps the former experiment.
+export const DEFAULT_MLS_STRENGTH=0;
+export function createFullFaceMorph(first,second,skinTriangles,faceOval,{strength=DEFAULT_MLS_STRENGTH,poseNormalization=true,irisAlignment=true}={}){
  if(!Array.isArray(first)||!Array.isArray(second)||first.length<468||second.length<468||
   !Array.isArray(faceOval)||faceOval.length<20||!Array.isArray(skinTriangles)||!skinTriangles.length||
   !Number.isFinite(strength)||strength<0||strength>1||typeof poseNormalization!=='boolean'||typeof irisAlignment!=='boolean')return null;
@@ -187,9 +194,9 @@ export function createFullFaceMorph(first,second,skinTriangles,faceOval,{strengt
  const source=controls.map(id=>middle[id]),destA=controls.map(id=>shapeA[id]),destB=controls.map(id=>shapeB[id]);
  // Precompute on the shared middle template, not per frame. Exact contours
  // remain controls; only the surrounding skin receives the smooth MLS field.
- const fixed=new Set(controls);
- const smoothA=middle.map((p,i)=>fixed.has(i)?shapeA[i]:similarityMLS(p,source,destA));
- const smoothB=middle.map((p,i)=>fixed.has(i)?shapeB[i]:similarityMLS(p,source,destB));
+ const fixed=new Set(controls),regularized=strength>0;
+ const smoothA=regularized?middle.map((p,i)=>fixed.has(i)?shapeA[i]:similarityMLS(p,source,destA)):shapeA;
+ const smoothB=regularized?middle.map((p,i)=>fixed.has(i)?shapeB[i]:similarityMLS(p,source,destB)):shapeB;
  if(smoothA.some(p=>!p)||smoothB.some(p=>!p))return null;
  const skin=[],seen=new Set();
  for(const ids of skinTriangles){
@@ -212,9 +219,9 @@ export function createFullFaceMorph(first,second,skinTriangles,faceOval,{strengt
  };
  // A sampled guard compares against the unregularized path. It bounds added
  // inversions/collapses, but is not a mathematical proof between sample times.
- const references=Array.from({length:33},(_,i)=>{
+ const references=regularized?Array.from({length:33},(_,i)=>{
   const target=targetAt(i/32,0);return skin.map(ids=>area(...ids.map(id=>target[id])));
- });
+ }):[];
  let regularization=strength;
  const safe=amount=>references.every((areas,step)=>{
   const target=targetAt(step/32,amount);
