@@ -52,6 +52,7 @@ Toutes les mesures viennent d'un Mac Apple M3 Pro : Chrome 158 sans écran, mote
 | 06 | [Le « visage opposé » de A](06-visage-oppose.md) | fondements scientifiques, cinq définitions, huit variantes essayées, définition recommandée en couches | vérifié et corrigé par critique-oppose |
 | 07 | [Faisabilité, licences et droit](07-faisabilite-licences-droit.md) | où peut tourner chaque brique (Chrome, moteur de Safari, iPhone, serveurs gratuits), licence de chaque modèle, AI Act, Code pénal, RGPD ; annexe : obtenir les modèles | vérifié et corrigé par verif-faisabilite ; **n'est pas un avis juridique** |
 | 08 | [Feuille de route](08-feuille-de-route.md) | actions classées : morphing existant, Mode 2, Mode 1, plate-forme, décisions du propriétaire | synthèse de la rédaction ; aucune mesure nouvelle |
+| 09 | [Prompt TouchDesigner](09-prompt-touchdesigner.md) | cahier des charges complet, à donner à une IA qui redéveloppe toute l'application dans TouchDesigner sur MacBook Pro M3 : fonctions, architecture, modèles, cadre légal, tests, jalons J0 à J9 | relu par un vérificateur ; 14 points « à vérifier » dans une instance TouchDesigner restent ouverts |
 
 **Par où commencer.**
 - **Propriétaire du dépôt** : ce fichier, puis l'essentiel de [08](08-feuille-de-route.md) et ses [décisions](08-feuille-de-route.md#e), puis l'essentiel de [05](05-mode2-embellissement.md) et de [06](06-visage-oppose.md).
