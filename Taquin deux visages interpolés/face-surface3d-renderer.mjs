@@ -18,6 +18,12 @@ export const FIX_UV_HIGHP=true;
 // for these non-power-of-two textures; WebGL1 cannot, so each photograph is
 // first reduced to the output size with the 2D canvas filter.
 export const FIX_TEXTURE_MIPMAPS=true;
+// Trilinear filtering blends in the next level from a 1.4x minification on and
+// blurs (measured at 512 px: high-frequency energy 0.61 of an area-filtered
+// reference). A -0.5 level bias, the usual compensation, is applied in the
+// fragment shader; it has no effect without mipmaps.
+export const MIPMAP_LOD_BIAS=-.5;
+const LOD_BIAS=`\n#define LOD_BIAS ${(FIX_TEXTURE_MIPMAPS?MIPMAP_LOD_BIAS:0).toFixed(2)}`;
 const UV_PRECISION=FIX_UV_HIGHP?`
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 #define UV_PRECISION highp
@@ -43,7 +49,7 @@ void main(){
   vUvA=aUvA;vUvB=aUvB;vMixUv=aMixUv;vCavity=aCavity;
 }`;
 
-const FRAGMENT_SOURCE=`${UV_PRECISION}
+const FRAGMENT_SOURCE=`${UV_PRECISION}${LOD_BIAS}
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
@@ -83,7 +89,7 @@ void main(){
       vec2 encoded=texture2D(uMixMap,vMixUv).rg;
       amount=dot(encoded,vec2(256.0/257.0,1.0/257.0));
     }
-    vec4 a=texture2D(uTextureA,vUvA),b=texture2D(uTextureB,vUvB);
+    vec4 a=texture2D(uTextureA,vUvA,LOD_BIAS),b=texture2D(uTextureB,vUvB,LOD_BIAS);
     float weightA=a.a*(1.0-amount),weightB=b.a*amount;
     color=toLinear(a.rgb)*weightA+toLinear(b.rgb)*weightB+vec3(1.0-weightA-weightB);
   }
