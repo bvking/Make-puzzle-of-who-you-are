@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createSurface3DRenderer,Surface3DRenderError} from '../Taquin deux visages interpolés/face-surface3d-renderer.mjs';
+import {FIX_PERCEPTUAL_PACING,FIX_TWO_BAND_BLEND,FIX_STRUCTURE_SCHEDULE} from '../Taquin deux visages interpolés/texture-bands.mjs';
 
 function fixture(){
  const calls=[],events=new Map();let id=0,lost=false;
  const constants=['VERTEX_SHADER','FRAGMENT_SHADER','COMPILE_STATUS','LINK_STATUS','TEXTURE0','TEXTURE_2D','TEXTURE_WRAP_S','TEXTURE_WRAP_T','CLAMP_TO_EDGE','TEXTURE_MIN_FILTER','TEXTURE_MAG_FILTER','LINEAR','RGBA','UNSIGNED_BYTE','ARRAY_BUFFER','ELEMENT_ARRAY_BUFFER','DYNAMIC_DRAW','STATIC_DRAW','FLOAT','UNPACK_FLIP_Y_WEBGL','UNPACK_PREMULTIPLY_ALPHA_WEBGL','UNPACK_COLORSPACE_CONVERSION_WEBGL','NONE','DEPTH_TEST','LESS','CULL_FACE','BLEND','TRIANGLES','UNSIGNED_SHORT'];
  const gl=Object.fromEntries(constants.map((name,index)=>[name,index+10]));
  Object.assign(gl,{NO_ERROR:0,COLOR_BUFFER_BIT:1,DEPTH_BUFFER_BIT:2,isContextLost:()=>lost,getError:()=>0,
-  getShaderParameter:()=>true,getProgramParameter:()=>true,getAttribLocation:(_p,name)=>['aPosition','aNormal','aUvA','aUvB','aMixUv','aCavity'].indexOf(name),getUniformLocation:(_p,name)=>name,
+  getShaderParameter:()=>true,getProgramParameter:()=>true,getAttribLocation:(_p,name)=>['aPosition','aNormal','aUvA','aUvB','aMixUv','aCavity','aDetail'].indexOf(name),getUniformLocation:(_p,name)=>name,
   getShaderInfoLog:()=>'',getProgramInfoLog:()=>''});
  for(const method of ['createShader','createProgram','createBuffer','createTexture'])gl[method]=()=>({id:id++,kind:method});
  for(const method of ['shaderSource','compileShader','deleteShader','attachShader','linkProgram','activeTexture','bindTexture','texParameteri','texImage2D','deleteBuffer','deleteTexture','deleteProgram','bindBuffer','bufferData','enableVertexAttribArray','vertexAttribPointer','pixelStorei','viewport','useProgram','uniform1i','uniform1f','enable','depthFunc','depthMask','disable','clearColor','clearDepth','clear','drawElements','flush'])gl[method]=(...args)=>calls.push({method,args:args.map(value=>ArrayBuffer.isView(value)?value.slice():value)});
@@ -50,7 +51,7 @@ test('unchanged textures and topology stay on GPU, while changed contents invali
 test('clay works without photos and optional cavity material does not modify texture blending',()=>{
  const d=fixture();d.geometry.cavity=new Float32Array([0,.5,1]);
  d.renderer.render({geometry:d.geometry,size:128,material:'clay'});
- assert.equal(count(d.calls,'texImage2D'),3,'only complete one-pixel sampler defaults');
+ assert.equal(count(d.calls,'texImage2D'),5,'only complete one-pixel sampler defaults (A, B, visibility, two low bands)');
  assert.ok(d.calls.some(call=>call.method==='vertexAttribPointer'&&call.args[0]===5&&call.args[1]===1));
  assert.ok(d.calls.some(call=>call.method==='uniform1f'&&call.args[0]==='uClay'&&call.args[1]===1));
  const fragment=d.calls.find(call=>call.method==='shaderSource'&&call.args[1].includes('precision highp'))?.args[1];
@@ -86,8 +87,32 @@ test('context loss is explicit, restoration rebuilds all resources, and dispose 
  d.setLost(true);d.events.get('webglcontextlost')({preventDefault(){prevented=true}});
  assert.equal(prevented,true);assert.equal(d.renderer.lost,true);assert.throws(()=>d.renderer.render(options),errorCode('CONTEXT_LOST'));
  d.setLost(false);d.events.get('webglcontextrestored')();d.renderer.render(options);
- assert.equal(count(d.calls,'texImage2D'),uploads+5);assert.deepEqual(d.statuses,[{lost:true},{lost:false}]);
- d.renderer.dispose();assert.equal(d.events.size,0);assert.equal(count(d.calls,'deleteBuffer'),7);assert.equal(count(d.calls,'deleteTexture'),3);assert.equal(count(d.calls,'deleteProgram'),1);
+ assert.equal(count(d.calls,'texImage2D'),uploads+7);assert.deepEqual(d.statuses,[{lost:true},{lost:false}]);
+ d.renderer.dispose();assert.equal(d.events.size,0);assert.equal(count(d.calls,'deleteBuffer'),8);assert.equal(count(d.calls,'deleteTexture'),5);assert.equal(count(d.calls,'deleteProgram'),1);
  assert.throws(()=>d.renderer.render(options),errorCode('DISPOSED'));
  d.renderer.dispose();assert.equal(count(d.calls,'deleteProgram'),1);
+});
+
+test('two-band blend: low bands follow the photo cache, need detail masks, and the shader keeps exact endpoints',()=>{
+ const d=fixture(),lowSources=[{width:1,height:1,name:'low A'},{width:1,height:1,name:'low B'}];
+ d.geometry.detailMask=new Float32Array([1,0,0,1,1,1]);
+ const options={...d,size:128,textureVersion:1,lowSources},uniform=name=>d.calls.filter(call=>call.method==='uniform1f'&&call.args[0]===name).at(-1)?.args[1];
+ d.renderer.render(options);const uploads=count(d.calls,'texImage2D');
+ const lowUploads=d.calls.filter(call=>call.method==='texImage2D'&&lowSources.includes(call.args.at(-1)));
+ // Every assertion follows the module flags, so each flag can be switched off on its own.
+ const twoBand=FIX_PERCEPTUAL_PACING&&FIX_TWO_BAND_BLEND;
+ assert.equal(lowUploads.length,twoBand?2:0,'both low bands are uploaded once');
+ assert.equal(uniform('uPerceptual'),FIX_PERCEPTUAL_PACING?1:0);assert.equal(uniform('uBands'),twoBand?1:0);assert.equal(uniform('uStructure'),FIX_STRUCTURE_SCHEDULE?1:0);
+ assert.ok(d.calls.some(call=>call.method==='vertexAttribPointer'&&call.args[0]===6&&call.args[1]===2),'vec2 detail attribute');
+ d.renderer.render(options);assert.equal(count(d.calls,'texImage2D'),uploads,'cached with the photo textures');
+ d.renderer.render({...options,textureVersion:2});assert.equal(count(d.calls,'texImage2D'),uploads+(twoBand?4:2),'new photos re-upload their low bands');
+ d.renderer.render({...options,lowSources:null});assert.equal(uniform('uBands'),0,'without low bands: plain OKLab blend');
+ d.renderer.render({...options,geometry:{...d.geometry,detailMask:undefined}});assert.equal(uniform('uBands'),0,'without detail masks: plain OKLab blend');
+ d.renderer.render({...options,material:'clay'});assert.equal(uniform('uBands'),0);
+ assert.throws(()=>d.renderer.render({...options,geometry:{...d.geometry,detailMask:new Float32Array([1,0,0,1,1,2])}}),errorCode('GEOMETRY'));
+ assert.throws(()=>d.renderer.render({...options,geometry:{...d.geometry,detailMask:new Float32Array(4)}}),errorCode('GEOMETRY'));
+ const fragment=d.calls.find(call=>call.method==='shaderSource'&&call.args[1].includes('precision highp'))?.args[1];
+ assert.match(fragment,/vec3 srgbToOklab\(vec3 c\)/);assert.match(fragment,/if\(w<=0\.0\)return a;if\(w>=1\.0\)return b;/,'exact sources at both endpoints');
+ assert.match(fragment,/color=toLinear\(mixed\)\*alpha\+vec3\(1\.0-alpha\)/,'coverage stays linear light on white');
+ assert.match(fragment,/color=toLinear\(a\.rgb\)\*weightA\+toLinear\(b\.rgb\)\*weightB\+vec3\(1\.0-weightA-weightB\)/,'legacy branch kept for the flag');
 });

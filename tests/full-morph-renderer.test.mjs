@@ -47,15 +47,18 @@ test('full morph uses the same geometry and prepared white pair through WebGL an
 });
 
 test('Canvas respects a provided geometry at 100% instead of jumping to an unaligned endpoint',()=>{
- const d=setup(),warps=[];
+ const d=setup(),warps=[],blends=[],bandCalls=[],bands={name:'two-band data'};
  const render=new Function('renderPortraitEndpoint','meshGeometry','fullFrameGeometry','renderAlphaFallback',
-  'state','morphPhoto','warpImage','getBuffer','blendMorphPixels','lightingStatus','openingMixMap',canvasSource+';return renderCanvasMorph')(
+  'state','morphPhoto','warpImage','getBuffer','blendMorphPixels','lightingStatus','openingMixMap','canvasTextureBands',canvasSource+';return renderCanvasMorph')(
   ()=>{throw Error('Unexpected raw endpoint')},()=>null,()=>null,()=>({fallback:true}),{photos:d.photos},()=>d.photos[1],
-  (...args)=>{warps.push(args);return d.canvas},()=>d.canvas,()=>{},()=> 'test',()=>null);
+  (...args)=>{warps.push(args);return d.canvas},()=>d.canvas,(...args)=>blends.push(args),()=> 'test',()=>null,(...args)=>{bandCalls.push(args);return bands});
  const result=render(d.canvas,{a:1},d.geometry,d.photos);
  assert.equal(result.fallback,false);assert.equal(warps.length,2);
  assert.equal(warps[0][2],d.photos[0]);assert.equal(warps[1][2],d.photos[1]);
  assert.equal(warps[1][4],d.geometry.target);
+ // Two-band data come from the same sources, geometry and triangles as the warps.
+ assert.equal(bandCalls.length,1);assert.equal(bandCalls[0][0],d.photos);assert.equal(bandCalls[0][1],d.geometry);assert.equal(bandCalls[0][2],d.geometry.triangles);
+ assert.equal(blends.length,1);assert.equal(blends[0][5],bands);
 });
 
 test('animation and diagnostics retain the complete identity morph mode',()=>{

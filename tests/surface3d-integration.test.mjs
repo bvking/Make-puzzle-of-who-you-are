@@ -11,11 +11,13 @@ function setup(){
  const model={sample(t,angles){calls.push({kind:'sample',t,angles});return geometry}},image={name:'rendered 3D surface'};
  const renderer={render(options){calls.push({kind:'render',options});return image},dispose(){calls.push({kind:'dispose'})}};
  const ctx={setTransform(){},fillRect(){calls.push({kind:'white',color:this.fillStyle,alpha:this.globalAlpha,composite:this.globalCompositeOperation})},drawImage(...args){calls.push({kind:'draw',args})}},canvas={width:192,height:192,getContext:()=>ctx};
- const flags={mesh:true,validPath:true,model:true,renderError:null,quality:{valid:true,flipArea:0,collapseArea:0}};
+ const flags={mesh:true,validPath:true,model:true,renderError:null,bands:true,quality:{valid:true,flipArea:0,collapseArea:0}};
  const dependencies={state,SIZE:768,canMeshMorph:()=>flags.mesh,fullMorphGeometry(){calls.push({kind:'path'});if(!flags.validPath)return null;state.fullMorphCache={model:{sample:()=>({triangles})},visibility:{sample:(t,target)=>{calls.push({kind:'visibility',t,target});return{regions:[]}}}};return{}},
   assessSampledMorphPath(first,second,skinTriangles,sample){calls.push({kind:'quality',first,second,skinTriangles,quarter:sample(.25),threeQuarter:sample(.75)});return flags.quality},
   createFaceSurface3D(a,b,inputTriangles,options){calls.push({kind:'build',a,b,inputTriangles,options});return flags.model?model:null},
   openingMixMap(input,size){calls.push({kind:'mixMap',input,size});return{canvas:{name:'opening map'},key:'surface3d|0.5'}},
+  // FIX_TWO_BAND_BLEND: low bands of the very sources that are projected.
+  textureBandSources(sources){calls.push({kind:'bands',sources});return flags.bands?{low:[{name:'low A'},{name:'low B'}]}:null},
   createSurface3DRenderer(){calls.push({kind:'renderer'});return{...renderer,render(options){if(flags.renderError)throw Error(flags.renderError);return renderer.render(options)}}}};
  const api=new Function(...Object.keys(dependencies),adapters+';return{surface3DModel,surface3DGeometry,renderSurface3DMorph,disposeSurface3D}')(...Object.values(dependencies));
  return{...api,state,flags,calls,photos,marks,triangles,model,geometry,canvas,image};
@@ -51,6 +53,7 @@ test('both 3D endpoints are rasterized as surfaces rather than replaced by eithe
   assert.ok(!d.calls.some(c=>c.kind==='draw'&&d.photos.includes(c.args[0])));
   assert.deepEqual(d.calls.find(c=>c.kind==='white'),{kind:'white',color:'#fff',alpha:1,composite:'source-over'});
   assert.equal(d.calls.find(c=>c.kind==='render').options.material,'clay');assert.ok(!d.calls.some(c=>c.kind==='mixMap'));
+  assert.ok(!d.calls.some(c=>c.kind==='bands'),'clay needs no photo low bands');assert.equal(d.calls.find(c=>c.kind==='render').options.lowSources,null);
  }
 });
 
@@ -61,6 +64,10 @@ test('photo projection follows 3D frontal coordinates for visibility and honors 
  const visibility=d.calls.find(c=>c.kind==='visibility');assert.deepEqual(visibility.target,[{x:.2*768,y:.3*768}]);
  assert.equal(d.calls.find(c=>c.kind==='mixMap').input.sourceKey,'surface3d');
  d.renderSurface3DMorph(d.canvas,{a:.5},null,{material:'texture'});assert.equal(d.calls.filter(c=>c.kind==='renderer').length,1);assert.equal(d.calls.filter(c=>c.kind==='render').at(-1).options.textureVersion,7);
+ // Low bands come from the same (override or prepared) sources as the projected photos.
+ const bands=d.calls.filter(c=>c.kind==='bands');assert.deepEqual(bands.map(c=>c.sources),[overrides,d.photos]);
+ assert.deepEqual(options.lowSources,[{name:'low A'},{name:'low B'}]);
+ d.flags.bands=false;d.renderSurface3DMorph(d.canvas,{a:.5},null,{material:'texture'});assert.equal(d.calls.filter(c=>c.kind==='render').at(-1).options.lowSources,null,'no bands: plain OKLab blend');
 });
 
 test('missing geometry or a WebGL failure leaves an opaque white frame with an explicit error and no hidden 2D overlay',()=>{
@@ -77,7 +84,7 @@ test('releasing the 3D adapter disposes its GPU resources and invalidates its mo
 test('2D and 3D visibility maps own separate canvases, so a cached GPU map cannot be overwritten by the other mode',()=>{
  const source=between('function openingMixMap(','function renderFullMorph('),buffers=new Map(),state={photoVersion:1,morphTopologyVersion:1};
  const getBuffer=(name,size)=>{const key=name+'|'+size;if(!buffers.has(key)){const ctx={createImageData:()=>({data:new Uint8ClampedArray(size*size*4)}),putImageData(){}};buffers.set(key,{getContext:()=>ctx})}return buffers.get(key)};
- const get=new Function('state','SIZE','getBuffer','clamp','openingMaskAlpha',source+';return openingMixMap')(state,768,getBuffer,(n,lo,hi)=>Math.max(lo,Math.min(hi,n)),()=>0);
+ const get=new Function('state','SIZE','getBuffer','clamp','openingMaskAlpha','FIX_TWO_BAND_BLEND',source+';return openingMixMap')(state,768,getBuffer,(n,lo,hi)=>Math.max(lo,Math.min(hi,n)),()=>0,true);
  const visibility={regions:[]},full=get({t:.25,sourceKey:'full-raw|1',openingVisibility:visibility},8),surface=get({t:.75,sourceKey:'surface3d',openingVisibility:visibility},8);
  assert.notEqual(full.key,surface.key);assert.notEqual(full.canvas,surface.canvas,'two cache keys must not alias one mutable canvas');assert.ok(Math.abs(full.weights[0]-Math.round(.25*65535)/65535)<1e-7);assert.ok(Math.abs(surface.weights[0]-Math.round(.75*65535)/65535)<1e-7);
 });

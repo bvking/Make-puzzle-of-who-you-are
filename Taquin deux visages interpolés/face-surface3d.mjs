@@ -2,6 +2,7 @@
 // a metric head reconstruction: ears, hair, the back of the head and unseen
 // textures are absent. No source image or landmark is retained outside memory.
 import {MOUTH_UPPER,MOUTH_LOWER} from './full-face-morph.mjs';
+import {vertexDetailMask} from './texture-bands.mjs';
 
 export const MAX_SURFACE_ANGLE=25*Math.PI/180;
 const finite=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Number.isFinite(p.z);
@@ -89,6 +90,8 @@ export function createFaceSurface3D(first,second,triangles,{faceOval=[],size=768
  const extra=hasCavity?mouthBoundary.length+1:0,vertexCount=count+extra;
  const inputUV=points=>{const all=hasCavity?[...points,...uvInterior(points)]:points;return Float32Array.from(all.flatMap(p=>[p.x,p.y]))};
  const uvA=inputUV(a),uvB=inputUV(b),cavity=new Float32Array(vertexCount);if(hasCavity)cavity.fill(1,count);
+ // Two-band texture blend: skin gain and structure masks per vertex (texture-bands.mjs).
+ const detailMask=vertexDetailMask(vertexCount,count,faceOval);
  const rawTriangles=hasCavity?skin.filter(ids=>!ids.every(id=>boundarySet.has(id))):skin;
  if(hasCavity)for(let i=0;i<mouthBoundary.length;i++){
   const next=(i+1)%mouthBoundary.length,inner=count+i,innerNext=count+next;
@@ -141,7 +144,7 @@ export function createFaceSurface3D(first,second,triangles,{faceOval=[],size=768
    }
    // Buffers belong to this sample: callers cannot mutate later geometry by
    // editing a previous frame or the constructor's source arrays.
-   return {positions,normals,uvA:uvA.slice(),uvB:uvB.slice(),indices:indices.slice(),mixUV,cavity:cavity.slice(),textureMix:t,
+   return {positions,normals,uvA:uvA.slice(),uvB:uvB.slice(),indices:indices.slice(),mixUV,cavity:cavity.slice(),detailMask:detailMask.slice(),textureMix:t,
     points:points.slice(0,count).map(p=>({...p})),mouthCavityDepth:depth,yaw:turn,pitch:tilt,metadata};
   }
  };
