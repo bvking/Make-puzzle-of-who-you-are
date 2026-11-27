@@ -232,6 +232,7 @@ import {chinTransition} from './chin-transition.mjs';
 import {cheekTransitions} from './cheek-transition.mjs';
 import {createFullFaceMorph,assessSampledMorphPath} from './full-face-morph.mjs';
 import {createOpeningVisibility,openingMaskAlpha} from './opening-visibility.mjs';
+import {createCavityLayers,cavityHandledVisibility,renderCavityLayer} from './cavity-layers.mjs';
 import {createScanArchive,readScanArchive} from './scan-archive.mjs';
 import {createPortraitMatte,compositePortraitOnWhite} from './portrait-matte.mjs';
 import {createFaceSurface3D} from './face-surface3d.mjs';
@@ -260,7 +261,7 @@ const REGION_ANIMATION_HINTS={progressive:'Les yeux apparaissent, puis le nez, l
 const REGION_MOTION_IDS=[10,168,6,1,2,13,14,17,152,33,133,159,145,362,263,386,374,61,291,98,327];
 const MANUAL_ALIGNMENT_IDS=['offsetX','offsetY','scale','rotation'];
 const state={
- stream:null,facing:'user',activeFacing:'user',photos:[],originalPhotos:[],portraitMattes:[],marks:[],step:0,tiles:[],blank:15,solutionURL:'',showing:false,candidateId:0,
+ stream:null,facing:'user',activeFacing:'user',photos:[],originalPhotos:[],portraitMattes:[],marks:[],pairBlendshapes:null,step:0,tiles:[],blank:15,solutionURL:'',showing:false,candidateId:0,
  landmarker:null,landmarkerCtor:null,imageLandmarker:null,imageLandmarkerPromise:null,imageLandmarkerGeneration:0,videoDetectorNeedsReset:false,detectorState:'loading',cameraRequest:0,cameraPending:false,operationGeneration:0,detectTimestamp:0,detectorDelegate:'',auto:{scale:1,rot:0,tx:0,ty:0},
  segmenter:null,segmenterCtor:null,visionFileset:null,segmenterPromise:null,segmenterGeneration:0,segmentationState:'loading',headRings:[],headTopology:{version:-1,amount:0,metrics:null},
  sessions:[[],[]],selectedPair:null,commonViewRange:null,scan:{running:false,raf:0,generation:0,startedAt:0,lastSampleAt:0,sampling:false,duration:12500,lastAnnouncementAt:0},applyingPair:false,
@@ -659,7 +660,7 @@ async function applyMatchedView(targetYaw=null,{automatic=false}={}){
    portraitMattes[index]=await prepareWhitePortrait(originalPhotos[index],marks[index]);if(generation!==state.operationGeneration)return;
   }
   const photos=portraitMattes.map(matte=>matte.photo),headRings=portraitMattes.map(matte=>matte.headRing);
-  stopCamera();closeSegmenter();state.originalPhotos=originalPhotos;state.portraitMattes=portraitMattes;state.photos=photos;syncPortraitMatteUI();state.marks=marks;state.headRings=headRings;state.selectedPair=pair;state.step=0;state.solutionURL='';state.photoVersion++;state.morphTrianglesVersion=-1;state.previewTrianglesVersion=-1;state.morphTopologyVersion++;state.previewTriangles=[];state.morphTriangles=state.meshTriangles.slice();state.buffers.clear();invalidateFaceLighting();state.regionHarmony=wasAlign?previousHarmony:automaticHarmony(pair.first.photometry,pair.second.photometry);syncRegionControls();photos.forEach((photo,index)=>{const thumbnail=makeCanvas(192),ctx=thumbnail.getContext('2d');ctx.drawImage(photo,0,0,192,192);const value=`url(${thumbnail.toDataURL('image/jpeg',.8)})`;$('thumb'+(index+1)).style.backgroundImage=value;$('sourceThumb'+(index+1)).style.backgroundImage=value});state.pair={status:'checking',score:null,reasons:[],advice:[],metrics:null,hint:''};showStage('alignStage');updatePreviewSize();state.animation.userFrozen=false;syncPairUI();autoAlign({activate:false,render:false});syncViewpointUI(pair);updateModeAvailability();if(wasAlign){$('alignStage').inert=false;$('alignStage').removeAttribute('aria-busy')}if(canMeshMorph()){const desiredMode=wasAlign&&['surface3d','full','canvas','webgl','regions','stabilized','local'].includes(previousMode)?previousMode:(surface3DModel()?'surface3d':'full');setMode(desiredMode);if(!automatic||!reducedMotionQuery?.matches)maybeAutoStartAnimation()}else scheduleRender();(state.pair.status==='unusable'?$('retakePhoto2'):$('alignStatus')).focus()
+  stopCamera();closeSegmenter();state.originalPhotos=originalPhotos;state.portraitMattes=portraitMattes;state.photos=photos;syncPortraitMatteUI();state.marks=marks;state.pairBlendshapes=[pair.first.blendshapes||null,pair.second.blendshapes||null];state.headRings=headRings;state.selectedPair=pair;state.step=0;state.solutionURL='';state.photoVersion++;state.morphTrianglesVersion=-1;state.previewTrianglesVersion=-1;state.morphTopologyVersion++;state.previewTriangles=[];state.morphTriangles=state.meshTriangles.slice();state.buffers.clear();invalidateFaceLighting();state.regionHarmony=wasAlign?previousHarmony:automaticHarmony(pair.first.photometry,pair.second.photometry);syncRegionControls();photos.forEach((photo,index)=>{const thumbnail=makeCanvas(192),ctx=thumbnail.getContext('2d');ctx.drawImage(photo,0,0,192,192);const value=`url(${thumbnail.toDataURL('image/jpeg',.8)})`;$('thumb'+(index+1)).style.backgroundImage=value;$('sourceThumb'+(index+1)).style.backgroundImage=value});state.pair={status:'checking',score:null,reasons:[],advice:[],metrics:null,hint:''};showStage('alignStage');updatePreviewSize();state.animation.userFrozen=false;syncPairUI();autoAlign({activate:false,render:false});syncViewpointUI(pair);updateModeAvailability();if(wasAlign){$('alignStage').inert=false;$('alignStage').removeAttribute('aria-busy')}if(canMeshMorph()){const desiredMode=wasAlign&&['surface3d','full','canvas','webgl','regions','stabilized','local'].includes(previousMode)?previousMode:(surface3DModel()?'surface3d':'full');setMode(desiredMode);if(!automatic||!reducedMotionQuery?.matches)maybeAutoStartAnimation()}else scheduleRender();(state.pair.status==='unusable'?$('retakePhoto2'):$('alignStatus')).focus()
  }catch(error){console.error(error);if(generation===state.operationGeneration){pairPreparationStatus('Préparation du morphing impossible : '+(error.message||error));showStage(wasAlign?'alignStage':'captureStage')}}
  finally{if(generation===state.operationGeneration){state.applyingPair=false;$('alignStage').inert=false;$('alignStage').removeAttribute('aria-busy');disableViewpointControls(false);updateScanUI()}}
 }
@@ -963,7 +964,10 @@ function fullMorphGeometry(v,{validateOnly=false}={}){
   // pixel path. This is a sampled guard, not a proof between sample times.
   const model=createFullFaceMorph(first,second,state.meshTriangles,state.faceOval),quality=model?.quality;
   const usable=quality?.valid&&quality.flipArea<=.04&&quality.collapseArea<=.08;
-  state.fullMorphCache={key,quality,model:usable?model:null,visibility:usable?createOpeningVisibility(first,second):null};
+  // Observed cavity layers (cavity-layers.mjs): teeth rows revealed by the lips,
+  // eyeballs covered by the lids; eyeBlink scores are used when captured.
+  state.fullMorphCache={key,quality,model:usable?model:null,visibility:usable?createOpeningVisibility(first,second):null,
+   cavities:usable?createCavityLayers(first,second,{blendshapes:state.pairBlendshapes}):null};
  }
  const face=state.fullMorphCache.model?.sample(v.a);if(!face)return null;
  face.head1=state.headRings[0]||fallbackHeadRing(face.raw1);
@@ -973,7 +977,7 @@ function fullMorphGeometry(v,{validateOnly=false}={}){
  const portrait=fullFrameGeometry(face);if(!portrait)return null;
  return {...portrait,triangles:portrait.contextTriangles.concat(face.triangles),
   fullMorph:true,regularization:face.regularization,textureMix:face.t,irisAnchors:face.irisAnchors,
-  openingVisibility:state.fullMorphCache.visibility?.sample(face.t,face.target),
+  ...cavityGeometry(state.fullMorphCache,face.t,face.target),
   sourceKey:'full-raw|'+state.photoVersion};
 }
 // One target-space texture-weight map for both renderers. Only inner cavities
@@ -999,6 +1003,32 @@ function openingMixMap(geometry,size){
  }
  ctx.putImageData(pixels,0,0);return state.openingMixCache={key,canvas,weights};
 }
+// Per-frame visibility map and observed cavity layers for one target shape.
+// A region replaced by a layer keeps the plain identity blend underneath.
+function cavityGeometry(cache,t,target){
+ const visibility=cache.visibility?.sample(t,target),cavityLayer=cache.cavities?.sample(t,target)||null;
+ return {openingVisibility:cavityLayer?cavityHandledVisibility(visibility,cavityLayer):visibility,cavityLayer};
+}
+// Pixel copies of the prepared portraits stay in memory, once per source.
+function cavitySourcePixels(source){
+ state.cavityPixels??=new WeakMap();let image=state.cavityPixels.get(source);
+ if(!image){
+  const canvas=makeCanvas(SIZE),ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(source,0,0,SIZE,SIZE);
+  image={width:SIZE,height:SIZE,data:ctx.getImageData(0,0,SIZE,SIZE).data};state.cavityPixels.set(source,image);
+ }
+ return image;
+}
+// Teeth rows, eyeballs and lids are painted over the blended face, inside the
+// current lip and lid contours only (straight alpha, small CPU patches).
+function drawCavityLayer(ctx,layer,size,sources){
+ const images=sources.map(cavitySourcePixels);state.cavityStats??=new WeakMap();
+ let cache=state.cavityStats.get(images[0])?.get(images[1]);
+ if(!cache){const byFirst=state.cavityStats.get(images[0])||new WeakMap();cache=new WeakMap();byFirst.set(images[1],cache);state.cavityStats.set(images[0],byFirst)}
+ const patches=renderCavityLayer(layer,images,size,{canonical:SIZE,cache});if(!patches.length)return false;
+ const canvas=getBuffer('cavity-layer',size),lctx=canvas.getContext('2d');
+ for(const patch of patches)lctx.putImageData(new ImageData(patch.data,patch.width,patch.height),patch.x,patch.y);
+ ctx.drawImage(canvas,0,0,size,size);return true;
+}
 function renderFullMorph(canvas,v,sourceOverrides=null){
  const sources=sourceOverrides||state.photos;
  const ctx=canvas.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';ctx.clearRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
@@ -1016,6 +1046,7 @@ function renderFullMorph(canvas,v,sourceOverrides=null){
   console.warn('Morphing complet : repli Canvas 2D',error);
   const result=renderCanvasMorph(canvas,v,geometry,sources);if(result.fallback)return result;
  }
+ if(geometry.cavityLayer)drawCavityLayer(ctx,geometry.cavityLayer,canvas.width,sources);
  return{fallback:false,renderer,message:'Morphing complet · visage A → B · '+Math.round(v.a*100)+' % · '+
   'taille et inclinaison progressives · intérieur des yeux et de la bouche adapté · qualité visuelle à vérifier'};
 }
@@ -1042,15 +1073,25 @@ function surface3DGeometry(v,{yaw=state.surfaceYaw,pitch=state.surfacePitch}={})
  const model=surface3DModel();if(!model)return null;
  return model.sample(v.a,{yaw,pitch});
 }
+// Canonical screen positions of the projected 3D landmarks, as rasterized.
+function surfaceScreenPoints(geometry){
+ const p=geometry.positions;
+ return geometry.points.map((_,i)=>({x:(p[i*3]+1)/2*SIZE,y:(1-p[i*3+1])/2*SIZE}));
+}
 function renderSurface3DMorph(canvas,v,sourceOverrides=null,{material=state.surfaceMaterial,yaw=state.surfaceYaw,pitch=state.surfacePitch}={}){
  const ctx=canvas.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
  try{
   const geometry=surface3DGeometry(v,{yaw,pitch});if(!geometry)throw new Error(state.surface3DCache?.warning||'Surface 3D non disponible pour cette paire.');
   const target=geometry.points.map(p=>({x:p.x*SIZE,y:p.y*SIZE}));
-  const mix=material==='texture'?openingMixMap({t:v.a,sourceKey:'surface3d',openingVisibility:state.fullMorphCache.visibility?.sample(v.a,target)},canvas.width):null;
+  // Cavity layers follow the projected surface (any yaw/pitch); the GPU map
+  // keeps the frontal coordinates it already used.
+  const cavities=material==='texture'&&state.fullMorphCache.cavities?state.fullMorphCache.cavities.sample(v.a,surfaceScreenPoints(geometry)):null;
+  const visibility=state.fullMorphCache.visibility?.sample(v.a,target);
+  const mix=material==='texture'?openingMixMap({t:v.a,sourceKey:'surface3d',openingVisibility:cavities?cavityHandledVisibility(visibility,cavities):visibility},canvas.width):null;
   if(!state.surface3DRenderer)state.surface3DRenderer=createSurface3DRenderer({onContextChange:()=>scheduleRender()});
   const image=state.surface3DRenderer.render({geometry,sources:sourceOverrides||state.photos,size:canvas.width,material,textureVersion:sourceOverrides?null:state.photoVersion,mixMap:mix?{canvas:mix.canvas,key:mix.key}:null});
   ctx.drawImage(image,0,0,canvas.width,canvas.height);
+  if(cavities)drawCavityLayer(ctx,cavities,canvas.width,sourceOverrides||state.photos);
   return{fallback:false,renderer:'webgl',surface3d:true,message:`Surface 3D estimée · ${Math.round(v.a*100)} % · ${material==='clay'?'argile éclairée':'photos projetées'} · relief et expression interpolés · profondeur approximative`};
  }catch(error){return{fallback:true,renderer:'unavailable',surface3d:true,message:'Surface 3D indisponible : '+(error.message||error)}}
 }
@@ -1549,7 +1590,7 @@ function shuffle(n=150){state.showing=false;$('showSolution').textContent='Voir 
 function isSolved(){return state.tiles.every((v,i)=>v===i)}
 function showSolution(){state.showing=!state.showing;$('puzzle').style.background=state.showing?`#000 url(${state.solutionURL}) center/cover no-repeat`:'#070707';$('showSolution').textContent=state.showing?'Revenir au jeu':'Voir la solution';layout()}
 function resetAll(preserveAnimationSettings=false){
- cancelPendingOperations();disposeSurface3D();stopAnimation({render:false});Object.assign(state.animation,{userFrozen:false,autoStartRaf:0,exporting:false,resumeAfterGame:false,resumeAfterMotion:false,resumeOnPageShow:false});stopCamera();closeSegmenter();state.photos=[];state.originalPhotos=[];state.portraitMattes=[];state.marks=[];state.headRings=[];state.sessions=[[],[]];state.selectedPair=null;state.commonViewRange=null;state.applyingPair=false;state.videoDetectorNeedsReset=state.detectTimestamp>0;state.solutionURL='';state.step=0;state.pair={status:'empty',score:null,reasons:[],advice:[],metrics:null,hint:''};state.photoVersion++;state.previewTriangles=[];state.morphTriangles=state.meshTriangles.slice();state.morphTrianglesVersion=-1;state.morphTopologyVersion++;state.previewTrianglesVersion=-1;state.auto={scale:1,rot:0,tx:0,ty:0};state.validatedControls={x:0,y:0,s:1,r:0};state.buffers.clear();invalidateFaceLighting();
+ cancelPendingOperations();disposeSurface3D();stopAnimation({render:false});Object.assign(state.animation,{userFrozen:false,autoStartRaf:0,exporting:false,resumeAfterGame:false,resumeAfterMotion:false,resumeOnPageShow:false});stopCamera();closeSegmenter();state.photos=[];state.originalPhotos=[];state.portraitMattes=[];state.marks=[];state.pairBlendshapes=null;state.headRings=[];state.sessions=[[],[]];state.selectedPair=null;state.commonViewRange=null;state.applyingPair=false;state.videoDetectorNeedsReset=state.detectTimestamp>0;state.solutionURL='';state.step=0;state.pair={status:'empty',score:null,reasons:[],advice:[],metrics:null,hint:''};state.photoVersion++;state.previewTriangles=[];state.morphTriangles=state.meshTriangles.slice();state.morphTrianglesVersion=-1;state.morphTopologyVersion++;state.previewTrianglesVersion=-1;state.auto={scale:1,rot:0,tx:0,ty:0};state.validatedControls={x:0,y:0,s:1,r:0};state.buffers.clear();invalidateFaceLighting();
  if(!preserveAnimationSettings){state.regionAnimationStyle='progressive';state.regionHarmony=0;state.animation.randomSeed=137;$('animationAmplitude').value=45;$('animationSpeed').value=110}
  ['offsetX','offsetY','rotation'].forEach(id=>$(id).value=0);$('scale').value=100;$('blend').value=50;
  $('viewpointControls').hidden=true;for(const id of ['thumb1','thumb2','sourceThumb1','sourceThumb2'])$(id).style.backgroundImage='none';showStage('captureStage');showScanGuide('Cadrez tout le visage');updateScanUI();
@@ -1569,7 +1610,7 @@ async function loadDemoPair(){
  const portraitMattes=[];
  for(let index=0;index<2;index++){status.textContent=`Détourage sur fond blanc ${index+1}/2…`;portraitMattes[index]=await prepareWhitePortrait(originalPhotos[index],marks[index])}
  const photos=portraitMattes.map(matte=>matte.photo),headRings=portraitMattes.map(matte=>matte.headRing);
- closeSegmenter();state.originalPhotos=originalPhotos;state.portraitMattes=portraitMattes;state.photos=photos;syncPortraitMatteUI();state.marks=marks;state.headRings=headRings;state.step=0;state.photoVersion++;state.morphTrianglesVersion=-1;state.previewTrianglesVersion=-1;invalidateFaceLighting();
+ closeSegmenter();state.originalPhotos=originalPhotos;state.portraitMattes=portraitMattes;state.photos=photos;syncPortraitMatteUI();state.marks=marks;state.pairBlendshapes=null;state.headRings=headRings;state.step=0;state.photoVersion++;state.morphTrianglesVersion=-1;state.previewTrianglesVersion=-1;invalidateFaceLighting();
  photos.forEach((photo,index)=>{const url=`url(${photo.toDataURL('image/jpeg',.9)})`;$('thumb'+(index+1)).style.backgroundImage=url;$('sourceThumb'+(index+1)).style.backgroundImage=url});
  state.pair={status:'checking',score:null,reasons:[],advice:[],metrics:null,hint:''};showStage('alignStage');updatePreviewSize();syncPairUI();autoAlign({activate:false,render:false});updateModeAvailability();if(canMeshMorph()){setMode(surface3DModel()?'surface3d':'full');maybeAutoStartAnimation()}else scheduleRender();
 }

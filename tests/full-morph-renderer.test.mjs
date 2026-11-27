@@ -73,9 +73,11 @@ test('the full adapter gates the actual normalized path and caches accepted or r
  for(const [quality,expected] of [[{valid:true,flipArea:0,collapseArea:0},true],[{valid:true,flipArea:.1,collapseArea:0},false],[{valid:true,flipArea:0,collapseArea:.2},false],[{valid:false,flipArea:0,collapseArea:0},false],[undefined,false]]){
   const first=[],second=[],state={photoVersion:1,morphTopologyVersion:2,meshTriangles:[],faceOval:[],headRings:[[],[]]};
   let built=0,visibility=0;
-  const get=new Function('canMeshMorph','state','landmarkPoints','createFullFaceMorph','createOpeningVisibility','fallbackHeadRing','fullFrameGeometry',source+';return fullMorphGeometry')(
+  // Cavity layers are injected as absent: this adapter test only gates the path.
+  const get=new Function('canMeshMorph','state','landmarkPoints','createFullFaceMorph','createOpeningVisibility','fallbackHeadRing','fullFrameGeometry','createCavityLayers','cavityGeometry',source+';return fullMorphGeometry')(
    ()=>true,state,i=>i?second:first,(a,b)=>{assert.equal(a,first);assert.equal(b,second);built++;return{quality,sample:()=>({raw1:[],raw2:[],target:[],triangles:[],t:.5,regularization:.1})}},
-   ()=>{visibility++;return{sample:()=>({regions:[]})}},()=>[],()=>({contextTriangles:[],raw1:[],raw2:[],target:[]}));
+   ()=>{visibility++;return{sample:()=>({regions:[]})}},()=>[],()=>({contextTriangles:[],raw1:[],raw2:[],target:[]}),
+   ()=>null,(cache,t,target)=>({openingVisibility:cache.visibility?.sample(t,target),cavityLayer:null}));
   assert.equal(!!get({a:.5}),expected);assert.equal(!!get({a:.5}),expected);
   assert.equal(built,1);assert.equal(visibility,expected?1:0);
  }

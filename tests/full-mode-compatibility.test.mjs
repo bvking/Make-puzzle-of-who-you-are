@@ -68,10 +68,12 @@ test('validated raw crops and full path permit full while preserving the complet
 
 function geometry({hasPair=true,pairUsable=false,quality=goodQuality(),portrait={contextTriangles:[]}}={}){
  const first=[{x:1,y:2}],second=[{x:3,y:4}],state={photoVersion:7,morphTopologyVersion:3,meshTriangles:[],faceOval:[],headRings:[[],[]]},calls={build:0,portrait:0};
- const fullMorphGeometry=new Function('state','hasLandmarkPair','canMeshMorph','landmarkPoints','createFullFaceMorph','createOpeningVisibility','fallbackHeadRing','fullFrameGeometry',geometrySource+';return fullMorphGeometry')(
+ // Cavity layers are injected as absent: this adapter test only gates the path.
+ const fullMorphGeometry=new Function('state','hasLandmarkPair','canMeshMorph','landmarkPoints','createFullFaceMorph','createOpeningVisibility','fallbackHeadRing','fullFrameGeometry','createCavityLayers','cavityGeometry',geometrySource+';return fullMorphGeometry')(
   state,()=>hasPair,()=>pairUsable,index=>index?second:first,
   ()=>{calls.build++;return{quality,interpolateContext:()=>[],sample:t=>({raw1:first,raw2:second,target:first,triangles:[[0,1,2]],t,regularization:0})}},
-  ()=>({sample:t=>({t,regions:[]})}),()=>[],face=>{calls.portrait++;assert.equal(typeof face.sampleFace,'function');assert.equal(typeof face.interpolateContext,'function');return portrait});
+  ()=>({sample:t=>({t,regions:[]})}),()=>[],face=>{calls.portrait++;assert.equal(typeof face.sampleFace,'function');assert.equal(typeof face.interpolateContext,'function');return portrait},
+  ()=>null,(cache,t,target)=>({openingVisibility:cache.visibility?.sample(t,target),cavityLayer:null}));
  return{fullMorphGeometry,state,calls};
 }
 
