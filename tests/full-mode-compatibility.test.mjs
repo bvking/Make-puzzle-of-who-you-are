@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {morphGuardAccepts} from '../Taquin deux visages interpolés/face-surface3d.mjs';
 
 // Exercise the application's actual policy and dispatch functions. These mocks
 // carry no photographs, scans or private landmarks and do not replace geometry
@@ -14,14 +15,17 @@ const availabilitySource=between('function updateModeAvailability(','function me
 const modeSource=between('function setMode(','document.querySelectorAll(\'[data-mode]\').forEach(button=>button.addEventListener');
 const dispatchSource=between('function renderSelected(','// Diagnostic: neutralize each source');
 const legacyModes=['local','stabilized','canvas','webgl','regions'];
+// Legacy-form qualities (no guard field) keep the former 4 % flip limit; the
+// canonical guard records are exercised separately below (C6).
 const goodQuality=()=>({valid:true,flipArea:.001,collapseArea:.002});
+const canonicalQuality=(fields={})=>({valid:true,guard:'canonical-normal-sign',inversionArea:0,foldArea:0,collapseArea:.006,occludedArea:.0512,flipArea:.0512,hiddenA:.036,hiddenB:.113,unobservedPeak:.0126,notice:'texture non observée jusqu’à 1,3 % du visage visible',...fields});
 const refusedLegacy=()=>({status:'unusable',compatible:false,score:49,reasons:['aligned B exceeds its frame'],advice:['retake B'],metrics:{warp:{maxOverflow:38.16,outsideArea:.02058}},alignment:{scale:1.358,rot:.03,tx:-142,ty:-199}});
 
 function policy({hasPair=true,crops=[{outsideArea:0,maxOverflow:0},{outsideArea:0,maxOverflow:0}],portrait={},quality=goodQuality()}={}){
  const state={fullMorphCache:{quality}},points=[{source:0},{source:1}],calls={crops:[],portrait:[]};
- const fullOnlyCompatibility=new Function('state','hasLandmarkPair','landmarkPoints','faceOvalCrop','fullMorphGeometry','clamp',policySource+';return fullOnlyCompatibility')(
+ const fullOnlyCompatibility=new Function('state','hasLandmarkPair','landmarkPoints','faceOvalCrop','fullMorphGeometry','clamp','morphGuardAccepts',policySource+';return fullOnlyCompatibility')(
   state,()=>hasPair,index=>points[index],point=>{calls.crops.push(point.source);return crops[point.source]},
-  (values,options)=>{calls.portrait.push({values,options});return portrait},(v,a,b)=>Math.max(a,Math.min(b,v)));
+  (values,options)=>{calls.portrait.push({values,options});return portrait},(v,a,b)=>Math.max(a,Math.min(b,v)),morphGuardAccepts);
  return{fullOnlyCompatibility,state,calls};
 }
 
@@ -66,12 +70,26 @@ test('validated raw crops and full path permit full while preserving the complet
  assert.deepEqual(d.calls.crops,[0,1]);assert.deepEqual(d.calls.portrait,[{values:{a:.5},options:{validateOnly:true}}]);
 });
 
+test('canonical guard: photographic occlusion alone no longer refuses the full path, real inversions, folds and collapses do',()=>{
+ // C6: open-laugh / closed-eyes had 5.12 % "flipped" area, all of it surfaces
+ // seen from behind in one photograph, and 0 % real inversion.
+ const accepted=policy({quality:canonicalQuality()}).fullOnlyCompatibility(refusedLegacy());
+ assert.equal(accepted.status,'adapted');assert.equal(accepted.fullOnly,true);
+ assert.ok(accepted.score>=90&&accepted.score<=99,'the hidden surface is reported, not scored as instability');
+ assert.ok(accepted.reasons.includes(canonicalQuality().notice));
+ for(const fields of [{inversionArea:.005001},{foldArea:.005001},{collapseArea:.080001},{inversionArea:NaN},{foldArea:Infinity},{valid:false}]){
+  assert.equal(policy({quality:canonicalQuality(fields)}).fullOnlyCompatibility(refusedLegacy()),null,JSON.stringify(fields));
+ }
+});
+
 function geometry({hasPair=true,pairUsable=false,quality=goodQuality(),portrait={contextTriangles:[]}}={}){
- const first=[{x:1,y:2}],second=[{x:3,y:4}],state={photoVersion:7,morphTopologyVersion:3,meshTriangles:[],faceOval:[],headRings:[[],[]]},calls={build:0,portrait:0};
- const fullMorphGeometry=new Function('state','hasLandmarkPair','canMeshMorph','landmarkPoints','createFullFaceMorph','createOpeningVisibility','fallbackHeadRing','fullFrameGeometry',geometrySource+';return fullMorphGeometry')(
+ const first=[{x:1,y:2}],second=[{x:3,y:4}],state={photoVersion:7,morphTopologyVersion:3,meshTriangles:[],faceOval:[],headRings:[[],[]],marks:[[],[]]},calls={build:0,portrait:0};
+ // The canonical measure itself is tested on public landmarks; here the model
+ // quality passes through unchanged and the real acceptance rule decides.
+ const fullMorphGeometry=new Function('state','hasLandmarkPair','canMeshMorph','landmarkPoints','createFullFaceMorph','createOpeningVisibility','fallbackHeadRing','fullFrameGeometry','morphGuardQuality','morphGuardAccepts',geometrySource+';return fullMorphGeometry')(
   state,()=>hasPair,()=>pairUsable,index=>index?second:first,
   ()=>{calls.build++;return{quality,interpolateContext:()=>[],sample:t=>({raw1:first,raw2:second,target:first,triangles:[[0,1,2]],t,regularization:0})}},
-  ()=>({sample:t=>({t,regions:[]})}),()=>[],face=>{calls.portrait++;assert.equal(typeof face.sampleFace,'function');assert.equal(typeof face.interpolateContext,'function');return portrait});
+  ()=>({sample:t=>({t,regions:[]})}),()=>[],face=>{calls.portrait++;assert.equal(typeof face.sampleFace,'function');assert.equal(typeof face.interpolateContext,'function');return portrait},path=>path,morphGuardAccepts);
  return{fullMorphGeometry,state,calls};
 }
 

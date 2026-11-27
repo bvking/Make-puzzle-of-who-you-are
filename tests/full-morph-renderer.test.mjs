@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {morphGuardAccepts} from '../Taquin deux visages interpolés/face-surface3d.mjs';
 const page=readFileSync(new URL('../Taquin deux visages interpolés/v15-multiview.html',import.meta.url),'utf8');
 const between=(start,end)=>page.slice(page.indexOf(start),page.indexOf(end,page.indexOf(start)));
 const endpoint=between('function renderPortraitEndpoint(','// Match WebGL');
@@ -71,11 +72,12 @@ test('animation and diagnostics retain the complete identity morph mode',()=>{
 test('the full adapter gates the actual normalized path and caches accepted or refused pairs',()=>{
  const source=between('function fullMorphGeometry(','// One target-space texture-weight map');
  for(const [quality,expected] of [[{valid:true,flipArea:0,collapseArea:0},true],[{valid:true,flipArea:.1,collapseArea:0},false],[{valid:true,flipArea:0,collapseArea:.2},false],[{valid:false,flipArea:0,collapseArea:0},false],[undefined,false]]){
-  const first=[],second=[],state={photoVersion:1,morphTopologyVersion:2,meshTriangles:[],faceOval:[],headRings:[[],[]]};
+  const first=[],second=[],state={photoVersion:1,morphTopologyVersion:2,meshTriangles:[],faceOval:[],headRings:[[],[]],marks:[[],[]]};
   let built=0,visibility=0;
-  const get=new Function('canMeshMorph','state','landmarkPoints','createFullFaceMorph','createOpeningVisibility','fallbackHeadRing','fullFrameGeometry',source+';return fullMorphGeometry')(
+  // Legacy-form qualities pass through the guard unchanged (canonical guard: C6 tests).
+  const get=new Function('canMeshMorph','state','landmarkPoints','createFullFaceMorph','createOpeningVisibility','fallbackHeadRing','fullFrameGeometry','morphGuardQuality','morphGuardAccepts',source+';return fullMorphGeometry')(
    ()=>true,state,i=>i?second:first,(a,b)=>{assert.equal(a,first);assert.equal(b,second);built++;return{quality,sample:()=>({raw1:[],raw2:[],target:[],triangles:[],t:.5,regularization:.1})}},
-   ()=>{visibility++;return{sample:()=>({regions:[]})}},()=>[],()=>({contextTriangles:[],raw1:[],raw2:[],target:[]}));
+   ()=>{visibility++;return{sample:()=>({regions:[]})}},()=>[],()=>({contextTriangles:[],raw1:[],raw2:[],target:[]}),path=>path,morphGuardAccepts);
   assert.equal(!!get({a:.5}),expected);assert.equal(!!get({a:.5}),expected);
   assert.equal(built,1);assert.equal(visibility,expected?1:0);
  }

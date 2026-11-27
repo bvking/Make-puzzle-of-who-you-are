@@ -31,6 +31,23 @@ Le fond blanc et la silhouette commune évitent ici la superposition de deux tê
 
 Deux paires acceptées restent très proches du seuil de replis de 4 % : bouche fermée → paupières fermées (3,968 %) et lunettes → paupières fermées (3,991 %). Leur acceptation technique ne doit pas masquer ces limites.
 
+### Erratum (novembre 2026) : ce n'étaient pas des replis
+
+La « surface retournée » citée ci-dessus (5,12 % ; 3,968 % ; 3,991 %) ne mesurait pas
+des replis du morphing. Elle comptait chaque triangle dont l'orientation 2D diffère
+entre les deux photographies : sur les dix paires, 100 % de cette surface est vue
+de dos dans l'une des photos (joue ou flanc de mâchoire caché par la rotation du
+visage), ce que le tampon de profondeur résout. Mesurées sur les formes canoniques
+sans pose, le long de lerp(A, B, t), les vraies inversions de normales valent au
+plus 0,015 % du visage, et 0 % pour rire → paupières fermées. La garde actuelle
+refuse sur ces inversions réelles, les replis 2D de trajectoire et les
+effondrements ; les surfaces cachées dans chaque source sont signalées comme
+texture non observée (avertissement). Rire → paupières fermées est donc acceptée ;
+ses rendus à 25, 50 et 75 % ont été inspectés : ni pli, ni déchirure, ni double
+lèvre, avec les mêmes défauts que les autres paires « paupières fermées ». Les
+valeurs et décisions des dix paires sont figées dans
+`tests/public-pairs-guard.test.mjs`.
+
 ## Ce que les contrôles vérifient
 
 Pour chaque paire acceptée : cinq positions (0, 25, 50, 75 et 100 %) dans chacune des deux matières ; géométrie finie, normales unitaires, profondeur non nulle, extrémités XY conservées, images opaques et coins blancs ; différence entre argile et photos ; rotation à 20°/10° ; six comparaisons du parcours inverse. Un contrôle global vérifie que le tampon de profondeur WebGL résout effectivement l'occultation indépendamment de l'ordre des triangles.

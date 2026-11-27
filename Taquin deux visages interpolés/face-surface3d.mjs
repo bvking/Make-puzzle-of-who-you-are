@@ -2,6 +2,7 @@
 // a metric head reconstruction: ears, hair, the back of the head and unseen
 // textures are absent. No source image or landmark is retained outside memory.
 import {MOUTH_UPPER,MOUTH_LOWER} from './full-face-morph.mjs';
+import {canonicalWinding} from './canonical-face-template.mjs';
 
 export const MAX_SURFACE_ANGLE=25*Math.PI/180;
 const finite=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Number.isFinite(p.z);
@@ -72,6 +73,85 @@ function mouthInterior(points,{recess=true}={}){
  return {points:[...inner,{...center,z:center.z+offset}],depth};
 }
 function uvInterior(points){const {points:inner}=mouthInterior(points,{recess:false});return inner.map(p=>({x:p.x,y:p.y}))}
+
+// C6: the former guard counted as a "fold" every triangle whose 2D orientation
+// differs between the two photographs. 93-100 % of that area is photographic
+// self-occlusion (a cheek seen from behind in a turned face), which the depth
+// buffer resolves; it is not a fold of the morph. Real inversions are measured
+// on the pose-free canonical shapes along lerp(shapeA,shapeB,t): each normal is
+// a quadratic in t, so its sign against both endpoint normals is tested exactly.
+// Surfaces hidden in a photograph are reported per source as a warning.
+export const CANONICAL_MORPH_GUARD=true;
+export const MORPH_GUARD=Object.freeze({inversionArea:.005,foldArea:.005,collapseArea:.08,unobservedWarning:.005,legacyFlipArea:.04});
+const minimumOnUnitInterval=(c0,c1,c2)=>{const values=[c0,c0+c1+c2],vertex=c2>0?-c1/(2*c2):-1;if(vertex>0&&vertex<1)values.push(c0+c1*vertex+c2*vertex*vertex);return Math.min(...values)};
+const imageArea=(p,q,r)=>(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
+export function assessCanonicalMorphPath(first,second,triangles,targetAt=null,{steps=32}={}){
+ const invalid=()=>({valid:false,inversionArea:1,hiddenA:1,hiddenB:1,unobservedPeak:1,unobservedPeakAt:null,triangles:0});
+ if(!Array.isArray(first)||!Array.isArray(second)||first.length<468||second.length<468||!Array.isArray(triangles)||!triangles.length||
+  (targetAt!==null&&typeof targetAt!=='function')||!Number.isInteger(steps)||steps<1||steps>4096)return invalid();
+ const count=Math.min(first.length,second.length,478);
+ if(![...first.slice(0,count),...second.slice(0,count)].every(finite))return invalid();
+ const fa=frame(first),fb=frame(second);if(!fa||!fb)return invalid();
+ const A=canonical(first.slice(0,count),fa),B=canonical(second.slice(0,count),fb),entries=[];
+ for(const ids of triangles){
+  if(!Array.isArray(ids)||ids.length!==3||new Set(ids).size!==3||!ids.every(id=>Number.isInteger(id)&&id>=0&&id<count))return invalid();
+  const e1=sub(A[ids[1]],A[ids[0]]),e2=sub(A[ids[2]],A[ids[0]]),d1=sub(sub(B[ids[1]],B[ids[0]]),e1),d2=sub(sub(B[ids[2]],B[ids[0]]),e2);
+  const n0=cross(e1,e2),n1=add(cross(e1,d2),cross(d1,e2)),n2=cross(d1,d2),nB=add(n0,add(n1,n2)),weight=(length(n0)+length(nB))/4;
+  if(!Number.isFinite(weight))return invalid();if(weight===0)continue;
+  const inverted=[n0,nB].some(reference=>minimumOnUnitInterval(dot(n0,reference),dot(n1,reference),dot(n2,reference))<0);
+  // Outward side from the canonical template, else from the mean canonical shape.
+  const winding=canonicalWinding(ids)||(add(n0,nB).z>0?-1:1);
+  const hidden=points=>winding*imageArea(...ids.map(id=>points[id]))>0;
+  entries.push({ids,weight,inverted,winding,hiddenA:hidden(first),hiddenB:hidden(second)});
+ }
+ const total=entries.reduce((sum,entry)=>sum+entry.weight,0);if(!(total>0))return invalid();
+ const share=key=>entries.reduce((sum,entry)=>sum+(entry[key]?entry.weight:0),0)/total;
+ // Texture weight taken from unobserved surface, (1-t) for A and t for B, among
+ // surfaces facing the camera at t on the rendered path.
+ let unobservedPeak=0,unobservedPeakAt=null;
+ if(targetAt)try{
+  for(let step=0;step<=steps;step++){
+   const t=step/steps,target=targetAt(t);if(!Array.isArray(target))return invalid();let visible=0,unobserved=0;
+   for(const entry of entries){
+    const points=entry.ids.map(id=>target[id]);if(!points.every(p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)))return invalid();
+    const value=entry.winding*imageArea(...points);if(!(value<0))continue;
+    visible-=value;unobserved-=value*((entry.hiddenA?1-t:0)+(entry.hiddenB?t:0));
+   }
+   const part=visible>0?unobserved/visible:0;if(part>unobservedPeak){unobservedPeak=part;unobservedPeakAt=t}
+  }
+ }catch{return invalid()}
+ return {valid:true,inversionArea:share('inverted'),hiddenA:share('hiddenA'),hiddenB:share('hiddenB'),unobservedPeak,unobservedPeakAt,triangles:entries.length};
+}
+// One quality record for both engines: canonical inversions and 2D path folds
+// refuse a pair; hidden photographic surfaces only produce a warning.
+export function morphGuardQuality(path,first,second,triangles,targetAt=null){
+ if(!CANONICAL_MORPH_GUARD)return path;
+ const shape=assessCanonicalMorphPath(first,second,triangles,targetAt);
+ const quality={valid:!!(path?.valid&&shape.valid),inversionArea:shape.inversionArea,foldArea:path?.foldArea??1,collapseArea:path?.collapseArea??1,
+  occludedArea:path?.occludedArea??1,flipArea:path?.flipArea??1,hiddenA:shape.hiddenA,hiddenB:shape.hiddenB,unobservedPeak:shape.unobservedPeak,
+  unobservedPeakAt:shape.unobservedPeakAt,triangles:path?.triangles??0,samples:path?.samples??0,guard:'canonical-normal-sign'};
+ quality.notice=morphGuardMessages(quality).warning;
+ return Object.freeze(quality);
+}
+const withinLimit=(value,limit)=>Number.isFinite(value)&&value>=0&&value<=limit;
+export function morphGuardAccepts(quality){
+ if(!quality?.valid)return false;
+ if(quality.guard!=='canonical-normal-sign')return withinLimit(quality.flipArea,MORPH_GUARD.legacyFlipArea)&&withinLimit(quality.collapseArea,MORPH_GUARD.collapseArea);
+ return withinLimit(quality.inversionArea,MORPH_GUARD.inversionArea)&&withinLimit(quality.foldArea,MORPH_GUARD.foldArea)&&withinLimit(quality.collapseArea,MORPH_GUARD.collapseArea);
+}
+const percent=value=>(Math.round(value*1000)/10).toLocaleString('fr-FR')+' %';
+export function morphGuardMessages(quality){
+ if(!quality?.valid)return{reason:'trajectoire du visage non mesurable',warning:''};
+ if(quality.guard!=='canonical-normal-sign')return{reason:morphGuardAccepts(quality)?'':'surface retournée '+percent(quality.flipArea)+' (mesure héritée : inclut les zones cachées dans une photo)',warning:''};
+ const reason=!withinLimit(quality.inversionArea,MORPH_GUARD.inversionArea)?`le visage se retournerait pendant le morphing sur ${percent(quality.inversionArea)} de sa surface`:
+  !withinLimit(quality.foldArea,MORPH_GUARD.foldArea)?`le maillage 2D se replierait sur ${percent(quality.foldArea)} du visage`:
+  !withinLimit(quality.collapseArea,MORPH_GUARD.collapseArea)?`${percent(quality.collapseArea)} du visage s’écraserait pendant le morphing`:'';
+ // Jaw sides are hidden in almost every photograph; warn on the texture weight
+ // actually drawn from unobserved surface, and report both sources.
+ const warning=quality.unobservedPeak>MORPH_GUARD.unobservedWarning?
+  `texture non observée jusqu’à ${percent(quality.unobservedPeak)} du visage visible (surfaces cachées dans A ${percent(quality.hiddenA)}, dans B ${percent(quality.hiddenB)})`:'';
+ return{reason,warning};
+}
 
 export function createFaceSurface3D(first,second,triangles,{faceOval=[],size=768,mouthCavity=true}={}){
  if(!Array.isArray(first)||!Array.isArray(second)||first.length<468||second.length<468||

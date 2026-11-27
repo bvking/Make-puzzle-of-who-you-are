@@ -208,13 +208,17 @@ test('sampled path quality detects nonlinear interior folds and collapses with a
  const folded=assessSampledMorphPath(first,first,triangles,sample(t=>1-2*Math.sin(Math.PI*t)));
  assert.equal(folded.valid,true);assert.equal(folded.samples,33);
  close(folded.flipArea,100/101);assert.equal(folded.collapseArea,0);
+ // C6: a fold between consistently oriented endpoints is a real path fold.
+ close(folded.foldArea,100/101);assert.equal(folded.occludedArea,0);
  const collapsed=assessSampledMorphPath(first,first,triangles,sample(t=>.02+.98*Math.abs(2*t-1)));
  assert.equal(collapsed.flipArea,0);close(collapsed.collapseArea,100/101);
  const safe=assessSampledMorphPath(first,first,triangles,()=>first,{steps:64});
- assert.deepEqual(safe,{valid:true,flipArea:0,collapseArea:0,triangles:2,samples:65});
+ assert.deepEqual(safe,{valid:true,flipArea:0,collapseArea:0,occludedArea:0,foldArea:0,triangles:2,samples:65});
  const mirrored=first.map(p=>({x:-p.x,y:p.y}));
  const endpointsOppose=assessSampledMorphPath(first,mirrored,triangles,t=>first.map((p,i)=>({x:p.x+(mirrored[i].x-p.x)*t,y:p.y})));
  assert.equal(endpointsOppose.flipArea,1);
+ // Opposite endpoint orientations are a surface seen from behind in one photo.
+ assert.equal(endpointsOppose.occludedArea,1);assert.equal(endpointsOppose.foldArea,0);
 });
 
 test('path assessment fails closed for unusable areas, missing samples or invalid inputs',()=>{

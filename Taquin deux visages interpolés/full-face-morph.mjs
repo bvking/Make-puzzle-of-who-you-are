@@ -112,8 +112,12 @@ export function similarityMLS(point,source,target){
 // Each triangle is weighted by the mean of its two endpoint areas, so a tiny
 // eyelid triangle cannot outweigh an entire cheek. Sampling cannot certify
 // what happens between positions; callers must keep that limitation visible.
+// flipArea keeps its former meaning. It is split into occludedArea, triangles
+// whose orientation differs between the two photographs (a surface seen from
+// behind in one of them: self-occlusion, not a fold of the morph), and foldArea,
+// triangles oriented alike at both ends that turn over in between.
 export function assessSampledMorphPath(first,second,triangles,targetAt,{steps=32}={}){
- const invalid=()=>({valid:false,flipArea:1,collapseArea:1,triangles:0,samples:0});
+ const invalid=()=>({valid:false,flipArea:1,collapseArea:1,occludedArea:1,foldArea:1,triangles:0,samples:0});
  if(!Array.isArray(first)||!Array.isArray(second)||!Array.isArray(triangles)||!triangles.length||
   typeof targetAt!=='function'||!Number.isInteger(steps)||steps<1||steps>4096)return invalid();
  const entries=[];let largestWeight=0;
@@ -128,7 +132,7 @@ export function assessSampledMorphPath(first,second,triangles,targetAt,{steps=32
   if(weight===0)continue;
   const orientation=Math.sign(Math.abs(start)>=Math.abs(end)?start:end);
   entries.push({ids,weight,maximum,orientation,minArea:Math.min(Math.abs(start),Math.abs(end)),
-   flipped:start*orientation<0||end*orientation<0});
+   flipped:start*orientation<0||end*orientation<0,occluded:start*end<0});
   largestWeight=Math.max(largestWeight,weight);
  }
  if(!entries.length||!Number.isFinite(largestWeight)||largestWeight<=0)return invalid();
@@ -143,13 +147,13 @@ export function assessSampledMorphPath(first,second,triangles,targetAt,{steps=32
    }
   }
  }catch{return invalid()}
- let total=0,flipped=0,collapsed=0;
+ let total=0,flipped=0,collapsed=0,occluded=0,folded=0;
  for(const entry of entries){
   const weight=entry.weight/largestWeight;total+=weight;
-  if(entry.flipped)flipped+=weight;
+  if(entry.flipped){flipped+=weight;if(entry.occluded)occluded+=weight;else folded+=weight}
   else if(entry.minArea/entry.maximum<.025)collapsed+=weight;
  }
- return {valid:true,flipArea:flipped/total,collapseArea:collapsed/total,triangles:entries.length,samples:steps+1};
+ return {valid:true,flipArea:flipped/total,collapseArea:collapsed/total,occludedArea:occluded/total,foldArea:folded/total,triangles:entries.length,samples:steps+1};
 }
 
 // C15: the similarity-MLS "regularization" is linear in its targets and uses

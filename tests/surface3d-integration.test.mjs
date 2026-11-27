@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {morphGuardAccepts,morphGuardMessages} from '../Taquin deux visages interpolés/face-surface3d.mjs';
 const page=readFileSync(new URL('../Taquin deux visages interpolés/v15-multiview.html',import.meta.url),'utf8');
 function between(start,end){const first=page.indexOf(start),last=page.indexOf(end,first);assert.ok(first>=0&&last>first,'Application adapter delimiters exist');return page.slice(first,last)}
 const adapters=between('function surface3DModel(','function manualGeometryIsSafe(');
@@ -15,6 +16,8 @@ function setup(){
  const dependencies={state,SIZE:768,canMeshMorph:()=>flags.mesh,fullMorphGeometry(){calls.push({kind:'path'});if(!flags.validPath)return null;state.fullMorphCache={model:{sample:()=>({triangles})},visibility:{sample:(t,target)=>{calls.push({kind:'visibility',t,target});return{regions:[]}}}};return{}},
   assessSampledMorphPath(first,second,skinTriangles,sample){calls.push({kind:'quality',first,second,skinTriangles,quarter:sample(.25),threeQuarter:sample(.75)});return flags.quality},
   createFaceSurface3D(a,b,inputTriangles,options){calls.push({kind:'build',a,b,inputTriangles,options});return flags.model?model:null},
+  // Legacy-form qualities pass through unchanged; the canonical measure has its own tests (C6).
+  morphGuardQuality:path=>path,morphGuardAccepts,morphGuardMessages,
   openingMixMap(input,size){calls.push({kind:'mixMap',input,size});return{canvas:{name:'opening map'},key:'surface3d|0.5'}},
   createSurface3DRenderer(){calls.push({kind:'renderer'});return{...renderer,render(options){if(flags.renderError)throw Error(flags.renderError);return renderer.render(options)}}}};
  const api=new Function(...Object.keys(dependencies),adapters+';return{surface3DModel,surface3DGeometry,renderSurface3DMorph,disposeSurface3D}')(...Object.values(dependencies));
