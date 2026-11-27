@@ -87,8 +87,9 @@ test('2D and 3D visibility maps own separate canvases, so a cached GPU map canno
 
 test('animated frames preserve the surface3d engine and carry the evolving identity amount',()=>{
  const source=between('function animationFrame(){','function automaticMotionReduced(');
+ // C11: 3D follows the 0 -> 100 % cycle; phase 1 lies on the first travel (linear smoothstep stub).
  const state={mode:'surface3d',animation:{baseControls:{a:.5},phase:1,ramp:1}};
  const frame=new Function('state','animationSettings','smoothstep','oscillatedBounded','animationSnapshot',source+';return animationFrame')(
   state,()=>({amplitude:.45}),x=>x,()=>.75,(mode,values,regions)=>({mode,values,regions}))();
- assert.equal(frame.mode,'surface3d');assert.equal(frame.values.a,.75);assert.equal(frame.regions,null);
+ assert.equal(frame.mode,'surface3d');assert.ok(Math.abs(frame.values.a-.55/2.2)<1e-12);assert.equal(frame.regions,null);
 });

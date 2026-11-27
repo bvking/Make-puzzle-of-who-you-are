@@ -132,7 +132,7 @@ input[type=range]{width:100%}.value{text-align:right;color:#9fe7ff;font-variant-
 </div>
 <div id="surface3DOptions" class="viewpoint-controls" hidden>
 <strong>Visage de synthèse en 3D</strong>
-<label for="surfaceMaterial">Aspect <select id="surfaceMaterial"><option value="clay">Argile · examiner le volume</option><option value="texture">Photos projetées</option></select></label>
+<label for="surfaceMaterial">Aspect <select id="surfaceMaterial"><option value="clay">Argile · examiner le volume</option><option value="texture" selected>Photos projetées</option></select></label>
 <label>Tourner la tête <input id="surfaceYaw" type="range" min="-25" max="25" value="0"><span id="surfaceYawVal" class="value">0°</span></label>
 <label>Incliner la tête <input id="surfacePitch" type="range" min="-20" max="20" value="0"><span id="surfacePitchVal" class="value">0°</span></label>
 <button id="surfaceFront" type="button" class="secondary">Revenir de face</button>
@@ -259,13 +259,16 @@ const REGION_ANIMATION_LABELS={progressive:'Progressif',random:'Aléatoire',puls
 const REGION_ANIMATION_HINTS={progressive:'Les yeux apparaissent, puis le nez, la bouche et enfin le contour.',random:'Chaque trait apparaît indépendamment avec des transitions aléatoires lissées.',pulse:'Tous les traits respirent ensemble dans une pulsation lente.',explosive:'Les traits basculent très vite en cascade, sans détacher de fragments du visage.'};
 const REGION_MOTION_IDS=[10,168,6,1,2,13,14,17,152,33,133,159,145,362,263,386,374,61,291,98,327];
 const MANUAL_ALIGNMENT_IDS=['offsetX','offsetY','scale','rotation'];
+// C11: a ready pair opens on photographs, not on the grey clay volume (clay
+// stays one click away for inspection; legacy modes keep their buttons).
+const DEFAULT_SURFACE_MATERIAL='texture';
 const state={
  stream:null,facing:'user',activeFacing:'user',photos:[],originalPhotos:[],portraitMattes:[],marks:[],step:0,tiles:[],blank:15,solutionURL:'',showing:false,candidateId:0,
  landmarker:null,landmarkerCtor:null,imageLandmarker:null,imageLandmarkerPromise:null,imageLandmarkerGeneration:0,videoDetectorNeedsReset:false,detectorState:'loading',cameraRequest:0,cameraPending:false,operationGeneration:0,detectTimestamp:0,detectorDelegate:'',auto:{scale:1,rot:0,tx:0,ty:0},
  segmenter:null,segmenterCtor:null,visionFileset:null,segmenterPromise:null,segmenterGeneration:0,segmentationState:'loading',headRings:[],headTopology:{version:-1,amount:0,metrics:null},
  sessions:[[],[]],selectedPair:null,commonViewRange:null,scan:{running:false,raf:0,generation:0,startedAt:0,lastSampleAt:0,sampling:false,duration:12500,lastAnnouncementAt:0},applyingPair:false,
  pair:{status:'empty',score:null,reasons:[],advice:[],metrics:null,hint:''},
- mode:'canvas',surfaceMaterial:'clay',surfaceYaw:0,surfacePitch:0,surface3DCache:null,surface3DRenderer:null,regionMix:{left:0,right:0,leftEye:1,rightEye:1,nose:0,mouth:1},regionFeather:.5,regionHarmony:0,regionAnimationStyle:'progressive',regionCache:null,
+ mode:'canvas',surfaceMaterial:DEFAULT_SURFACE_MATERIAL,surfaceYaw:0,surfacePitch:0,surface3DCache:null,surface3DRenderer:null,regionMix:{left:0,right:0,leftEye:1,rightEye:1,nose:0,mouth:1},regionFeather:.5,regionHarmony:0,regionAnimationStyle:'progressive',regionCache:null,
  meshTriangles:[],morphTriangles:[],morphTrianglesVersion:-1,morphTopologyVersion:0,previewTriangles:[],previewTrianglesVersion:-1,validatedControls:{x:0,y:0,s:1,r:0},faceOval:FALLBACK_FACE_OVAL.slice(),
  buffers:new Map(),webgl:null,photoVersion:0,stabilizedCache:{key:'',geometry:null,fit:null,warning:''},lighting:{version:-1,corrected:null,blended:null,blendKey:'',stats:null},renderQueued:false,quickRenderQueued:false,accurateRenderTimer:null,
  animation:{running:false,raf:0,autoStartRaf:0,exporting:false,phase:0,ramp:0,lastTick:0,lastRender:0,randomSeed:137,styleTransition:null,baseControls:null,baseRegionMix:null,lastFrame:null,frozenFrame:null,userFrozen:false,resumeAfterGame:false,resumeAfterMotion:false,resumeOnPageShow:false}
@@ -1445,6 +1448,8 @@ function applyStyleTransition(frame){
 }
 function animationFrame(){
  const animation=state.animation,base=animation.baseControls,p=animation.phase,{amplitude}=animationSettings(),amount=amplitude*smoothstep(animation.ramp);if(!base)return null;
+ // The ramp leaves the slider position smoothly; once complete, both ends are exact 0 and 1.
+ if(FIX_ENDPOINT_ANIMATION&&(state.mode==='surface3d'||state.mode==='full')){const k=smoothstep(animation.ramp),cycle=endpointCycle(p);return animationSnapshot(state.mode,{...base,a:k>=1?cycle:base.a+(cycle-base.a)*k},null)}
  if(state.mode==='surface3d'||state.mode==='full'||state.mode==='webgl'||state.mode==='stabilized'||state.mode==='local')return animationSnapshot(state.mode,{...base,a:oscillatedBounded(base.a,amount,Math.sin(p*.67+3.4),0,1)},null);
  const style=state.regionAnimationStyle,weights={},shapeAmount=Math.min(.25,amount*.8),strength=clamp(amount/.45,0,1);let shapeWave=0,explosiveDirection=0;
  if(style==='progressive'){const u=fract(p*.9/(Math.PI*2)),fade=1-smoother((u-.84)/.16),onsets={leftEye:.02,rightEye:.06,nose:.24,mouth:.4,left:.58,right:.62};for(const key of REGION_KEYS)weights[key]=smoother((u-onsets[key])/.14)*fade;shapeWave=2*smoother((u-.64)/.14)*fade-1}
@@ -1453,6 +1458,11 @@ function animationFrame(){
  else{const cycle=p*1.35/(Math.PI*2),u=fract(cycle),onsets={nose:0,mouth:.12,leftEye:.28,rightEye:.32,left:.5,right:.54};for(const key of REGION_KEYS)weights[key]=explosivePulse(u,onsets[key]);const cycleIndex=Math.floor(cycle);explosiveDirection=cycleIndex%2?-1:1;shapeWave=explosivePulse(u,.55)}
  const mix={};for(const key of REGION_KEYS)mix[key]=emergingRegionMix(animation.baseRegionMix[key],amount,weights[key]);const values={...base,a:style==='explosive'?clamp(base.a+shapeAmount*explosiveDirection*shapeWave,0,1):oscillatedBounded(base.a,shapeAmount,shapeWave,0,1)},effect={style,weights,strength};return applyStyleTransition(animationSnapshot('regions',values,mix,base,effect))
 }
+// C11: complete and 3D modes animate 0 -> 100 % and back with short pauses on
+// both exact portraits; the former bounded oscillation never left 5-95 %.
+// Phase units (0.65 per second at speed 1): about 3 s of travel, 0.6 s of pause.
+const FIX_ENDPOINT_ANIMATION=true,ENDPOINT_CYCLE=Object.freeze({travel:2.2,pause:.45});
+function endpointCycle(phase){const {travel,pause}=ENDPOINT_CYCLE,period=2*(travel+pause),u=(phase%period+period)%period;return u<pause?0:u<pause+travel?smoothstep((u-pause)/travel):u<2*pause+travel?1:1-smoothstep((u-2*pause-travel)/travel)}
 function automaticMotionReduced(){return reducedMotionQuery?.matches===true}
 function cancelPendingAutoStart(){const animation=state.animation;if(animation.autoStartRaf)cancelAnimationFrame(animation.autoStartRaf);animation.autoStartRaf=0}
 function queueAutomaticAnimationStart(allowFrozen=false){

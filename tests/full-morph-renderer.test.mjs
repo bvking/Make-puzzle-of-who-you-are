@@ -61,10 +61,12 @@ test('Canvas respects a provided geometry at 100% instead of jumping to an unali
 
 test('animation and diagnostics retain the complete identity morph mode',()=>{
  const source=between('function animationFrame(){','function automaticMotionReduced()');
- const state={mode:'full',animation:{baseControls:{a:.5},phase:1,ramp:1}};
+ // C11: the complete mode no longer uses the bounded 5-95 % oscillation; it
+ // follows the 0 -> 100 % cycle (pause on A for the first 0.45 phase units).
+ const state={mode:'full',animation:{baseControls:{a:.5},phase:.2,ramp:1}};
  const frame=new Function('state','animationSettings','smoothstep','oscillatedBounded','animationSnapshot',source+';return animationFrame')(
   state,()=>({amplitude:.45}),x=>x,()=>.75,(mode,values,regions)=>({mode,values,regions}))();
- assert.equal(frame.mode,'full');assert.equal(frame.values.a,.75);assert.equal(frame.regions,null);
+ assert.equal(frame.mode,'full');assert.equal(frame.values.a,0);assert.equal(frame.regions,null);
  assert.match(page,/if\(mode==='full'\)info=renderFullMorph\(canvas,v,sourceOverrides\)/);
  assert.match(page,/state\.mode==='full'\?fullMorphGeometry\(v\)/);
 });
