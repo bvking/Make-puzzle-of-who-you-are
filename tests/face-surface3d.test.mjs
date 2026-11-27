@@ -35,7 +35,9 @@ test('3D frame interpolates a rigid yaw and common scale without flattening the 
  const rotate=(p,theta,factor)=>{const x=p.x-center.x,y=p.y-center.y,z=p.z-center.z;return {x:factor*(Math.cos(theta)*x+Math.sin(theta)*z),y:factor*y,z:factor*(-Math.sin(theta)*x+Math.cos(theta)*z)}};
  const transformed=a.map(p=>{const q=rotate(p,angle,scale);return {x:center.x+shift.x+q.x,y:center.y+shift.y+q.y,z:center.z+q.z}});
  const model=createFaceSurface3D(a,transformed,triangles,{mouthCavity:false}),middle=model.sample(.5);
- assert.equal(model.metadata.poseInterpolation,'orthonormal-eye-frame-quaternion');
+ // C10: the pose is now a canonical Procrustes fit (eye-centre anchor); the rigid
+ // interpolation expected below is unchanged and must still hold exactly.
+ assert.equal(model.metadata.poseInterpolation,'canonical-procrustes-quaternion');
  for(const id of [1,10,33,263,152,234,454]){
   const expected=rotate(a[id],angle/2,Math.sqrt(scale));
   close(middle.points[id].x,center.x+shift.x/2+expected.x);

@@ -42,9 +42,17 @@ test('WebGL notices changed connectivity even with the same triangle count',()=>
  assert.equal(morphTopologyMatches(null,[[0,1,2]]),false);
 });
 test('WebGL uses the same alpha-weighted linear-light equation as Canvas',()=>{
- assert.match(page,/float weightA=a\.a\*\(1\.0-amount\)/);
- assert.match(page,/float weightB=b\.a\*amount/);
- assert.match(page,/\(toLinear\(a\.rgb\)\*weightA\+toLinear\(b\.rgb\)\*weightB\)\/alpha/);
+ // C5: the WebGL amount is now weighted per vertex by each photo's confidence
+ // (mixB) and a source colour may take its mirrored texel (flagged). Without
+ // visibility data the constant attribute [1,1,0,0] gives mixB=amount and the
+ // plain source colours: the very equation of the Canvas fallback.
+ assert.match(page,/float weightA=a\.a\*\(1\.0-mixB\)/);
+ assert.match(page,/float weightB=b\.a\*mixB/);
+ assert.match(page,/\(colorA\*weightA\+colorB\*weightB\)\/alpha/);
+ assert.match(page,/vec3 colorA=mix\(toLinear\(a\.rgb\),toLinear\(texture2D\(uTexture1,vUvMirror\.xy\)\.rgb\),vBlend\.z\)/);
+ assert.match(page,/float mixB=amount;/);
+ assert.match(page,/if\(amount<=0\.0\)mixB=0\.0;if\(amount>=1\.0\)mixB=1\.0;/);
+ assert.match(page,/optionalAttribute\(gl,r\.blend,r\.locations\.blend,blend\?geometry\.sourceBlend:null,4,\[1,1,0,0\]\)/);
  assert.doesNotMatch(page,/mix\(toLinear\(a\.rgb\),toLinear\(b\.rgb\),uMix\)/);
 });
 test('WebGL requests high precision when the browser supports it',()=>{

@@ -1,5 +1,23 @@
 // Full cross-identity morph geometry. Canonical image pixels in, geometry out.
 // All features travel from A to B; no texture, capture or landmark is stored.
+import {sourceConfidence,mirrorTwins,sourceBlend,synthesizedShare,vertexStretch,vertexFacing} from './source-visibility.mjs';
+import {rigidHeadPose,rotationFromQuaternion,slerpQuaternion} from './head-pose.mjs';
+
+// C5: landmark depth (MediaPipe z, in the same pixels as x/y) travels with the
+// 2D target, so the renderer resolves a folded cheek with a depth test instead
+// of the triangle index order. Inputs without z keep the former behaviour.
+export const FIX_DEPTH_2D=true;
+// C5: each photo is weighted per vertex by how well it observed that vertex,
+// with the mirrored twin as flagged completion, exactly as on the 3D surface.
+export const FIX_SOURCE_VISIBILITY_2D=true;
+// C5: texels hidden in both photos (and facing the drawn view) take their
+// mirrored twin's texel, reported as synthesized; off = plain t blend there.
+export const FIX_MIRROR_COMPLETION_2D=true;
+// C10: with depth, each face is frontalised by its rigid 3D pose (weighted
+// Procrustes of MediaPipe's canonical face); the frontal shapes are interpolated,
+// then the slerped pose is applied and projected orthographically, as on the 3D
+// surface. Without depth or a usable fit, the 2D similarity frame remains.
+export const FIX_POSE_PATH_2D=true;
 const finite=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
 const lerp=(a,b,t)=>({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
 const area=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
@@ -37,6 +55,24 @@ function interpolateFrame(a,b,t){
 function placeFace(point,frame){
  return {x:frame.center.x+frame.scale*(frame.c*point.x-frame.s*point.y),
   y:frame.center.y+frame.scale*(frame.s*point.x+frame.c*point.y)};
+}
+// Rigid pose path (C10). Frames are anchored at the eye centre like the 2D frame;
+// rotation/scale come from the canonical Procrustes fit (image axes, z in pixels).
+function rigidPosePath(first,second,count){
+ const frameOf=points=>{
+  const p=points.slice(0,count);if(!p.every(q=>Number.isFinite(q?.z)))return null;
+  const pose=rigidHeadPose(p);if(!pose?.usable)return null;
+  const center=[33,133,362,263].reduce((s,id)=>({x:s.x+p[id].x/4,y:s.y+p[id].y/4,z:s.z+p[id].z/4}),{x:0,y:0,z:0});
+  return {center,scale:pose.scale,q:pose.q,rotation:pose.rotation};
+ };
+ const A=frameOf(first),B=frameOf(second);if(!A||!B)return null;
+ // Frontal coordinates: R^T (p - centre) / scale.
+ const frontal=(p,f)=>{const r=f.rotation,x=(p.x-f.center.x)/f.scale,y=(p.y-f.center.y)/f.scale,z=(p.z-f.center.z)/f.scale;
+  return {x:r[0]*x+r[3]*y+r[6]*z,y:r[1]*x+r[4]*y+r[7]*z,z:r[2]*x+r[5]*y+r[8]*z}};
+ const frameAt=t=>({center:{x:A.center.x+(B.center.x-A.center.x)*t,y:A.center.y+(B.center.y-A.center.y)*t,z:A.center.z+(B.center.z-A.center.z)*t},
+  scale:Math.exp((1-t)*Math.log(A.scale)+t*Math.log(B.scale)),rotation:rotationFromQuaternion(slerpQuaternion(A.q,B.q,t))});
+ const place=(p,f)=>{const r=f.rotation;return {x:f.center.x+f.scale*(r[0]*p.x+r[1]*p.y+r[2]*p.z),y:f.center.y+f.scale*(r[3]*p.x+r[4]*p.y+r[5]*p.z),z:f.center.z+f.scale*(r[6]*p.x+r[7]*p.y+r[8]*p.z)}};
+ return {A,B,frontal,frameAt,place,shapeA:first.slice(0,count).map(p=>frontal(p,A)),shapeB:second.slice(0,count).map(p=>frontal(p,B))};
 }
 
 // Pair corresponding upper/lower contour segments. Unlike unconstrained
@@ -164,12 +200,19 @@ export function createFullFaceMorph(first,second,skinTriangles,faceOval,{strengt
   Math.hypot(p[61].x-p[291].x,p[61].y-p[291].y)<1e-4))return null;
  const frameA=poseNormalization?faceFrame(a):null,frameB=poseNormalization?faceFrame(b):null;
  if(poseNormalization&&(!frameA||!frameB))return null;
- const shapeA=poseNormalization?normalizeFace(a,frameA):a,shapeB=poseNormalization?normalizeFace(b,frameB):b;
+ const pose=FIX_POSE_PATH_2D&&poseNormalization?rigidPosePath(first,second,count):null;
+ const shapeA=pose?clone(pose.shapeA):poseNormalization?normalizeFace(a,frameA):a,shapeB=pose?clone(pose.shapeB):poseNormalization?normalizeFace(b,frameB):b;
+ // Places an interpolated (x,y) shape point i at time t; the rigid path also
+ // interpolates its frontal depth and returns the projected depth as z.
+ const placer=t=>{
+  if(pose){const f=pose.frameAt(t);return (p,i)=>pose.place({x:p.x,y:p.y,z:pose.shapeA[i].z+(pose.shapeB[i].z-pose.shapeA[i].z)*t},f)}
+  const frame=poseNormalization?interpolateFrame(frameA,frameB,t):null;return p=>frame?placeFace(p,frame):p;
+ };
  const middle=shapeA.map((p,i)=>lerp(p,shapeB[i],.5));
  const unregularizedAt=t=>{
   if(t===0)return clone(a);if(t===1)return clone(b);
-  const frame=poseNormalization?interpolateFrame(frameA,frameB,t):null;
-  return shapeA.map((p,i)=>{const shape=lerp(p,shapeB[i],t);return frame?placeFace(shape,frame):shape});
+  const place=placer(t);
+  return shapeA.map((p,i)=>{const q=place(lerp(p,shapeB[i],t),i);return {x:q.x,y:q.y}});
  };
  const eyePath=irisAlignment&&count>=478?Array.from({length:33},(_,i)=>unregularizedAt(i/32)):null;
  const eyeFans=EYE_UPPER.map((upper,eye)=>{
@@ -203,11 +246,11 @@ export function createFullFaceMorph(first,second,skinTriangles,faceOval,{strengt
  const targetAt=(t,amount)=>{
   if(t===0)return clone(a);if(t===1)return clone(b);
   if(amount===0)return unregularizedAt(t);
-  const frame=poseNormalization?interpolateFrame(frameA,frameB,t):null;
+  const place=placer(t);
   return shapeA.map((p,i)=>{
    const raw=lerp(p,shapeB[i],t);
    const shape=fixed.has(i)||amount===0?raw:lerp(raw,lerp(smoothA[i],smoothB[i],t),4*t*(1-t)*amount);
-   return frame?placeFace(shape,frame):shape;
+   const q=place(shape,i);return {x:q.x,y:q.y};
   });
  };
  // A sampled guard compares against the unregularized path. It bounds added
@@ -226,7 +269,33 @@ export function createFullFaceMorph(first,second,skinTriangles,faceOval,{strengt
  while(regularization>1e-4&&!safe(regularization))regularization/=2;
  if(regularization<=1e-4)regularization=0;
  const quality=Object.freeze(assessSampledMorphPath(a,b,skin,t=>targetAt(t,regularization)));
- return {regularization,controls:controls.slice(),triangles,quality,irisAnchors,eyeTopology,
+ // Depth follows the same path as x/y: projected by the rigid pose path, or else
+ // z/eye spacing interpolated and rescaled. Endpoints keep the observed z exactly.
+ const zA=first.slice(0,count).map(p=>p.z),zB=second.slice(0,count).map(p=>p.z);
+ const hasDepth=FIX_DEPTH_2D&&zA.concat(zB).every(Number.isFinite);
+ const depthAt=t=>{
+  if(t===0)return Float64Array.from(zA);if(t===1)return Float64Array.from(zB);
+  if(pose){const place=placer(t);return Float64Array.from(shapeA,(p,i)=>place(lerp(p,shapeB[i],t),i).z)}
+  const scaleA=frameA?.scale||1,scaleB=frameB?.scale||1,scale=poseNormalization?interpolateFrame(frameA,frameB,t).scale:1;
+  return Float64Array.from(zA,(z,i)=>((1-t)*z/scaleA+t*zB[i]/scaleB)*scale);
+ };
+ // Once per pair: how well each photo observed each landmark (skin mesh only).
+ const withDepth=(points,z)=>points.map((p,i)=>({x:p.x,y:p.y,z:z[i]}));
+ const observedA=hasDepth&&FIX_SOURCE_VISIBILITY_2D?sourceConfidence(withDepth(a,zA),skin):null,observedB=observedA&&sourceConfidence(withDepth(b,zB),skin);
+ const twins=observedA&&observedB?(FIX_MIRROR_COMPLETION_2D?mirrorTwins(count,count):new Int32Array(count).fill(-1)):null;
+ const flatten=points=>Float64Array.from(points.flatMap(p=>[p.x,p.y])),flatA=flatten(a),flatB=flatten(b);
+ const visibilityAt=(t,target,depth)=>{
+  if(!twins)return null;
+  // Pixels between where a landmark is drawn and where each photo saw it, and
+  // how much each photo's texels (or its mirrored twin's) are magnified there.
+  const flat=flatten(target),distanceA=Float32Array.from(target,(p,i)=>Math.hypot(p.x-a[i].x,p.y-a[i].y)),distanceB=Float32Array.from(target,(p,i)=>Math.hypot(p.x-b[i].x,p.y-b[i].y));
+  const stretch={a:vertexStretch(flat,flatA,skin),b:vertexStretch(flat,flatB,skin),mirrorA:vertexStretch(flat,flatA,skin,{map:twins}),mirrorB:vertexStretch(flat,flatB,skin,{map:twins})};
+  const facing=vertexFacing(Float64Array.from(target.flatMap((p,i)=>[p.x,p.y,depth[i]])),skin);
+  const blend=sourceBlend(t,observedA,observedB,twins,distanceA,distanceB,stretch,facing).blend;
+  return {sourceBlend:blend,mirrorTwins:twins.slice(),synthesizedShare:synthesizedShare(t,blend,flat,triangles.flat(),2)};
+ };
+ return {regularization,controls:controls.slice(),triangles,quality,irisAnchors,eyeTopology,hasDepth,hasSourceVisibility:!!twins,
+  poseInterpolation:pose?'canonical-procrustes-quaternion':poseNormalization?'2d-similarity':'none',
   // Hair/head boundary points need the same pose path as the face. The outer
   // image boundary remains the renderer's fixed frame and must not use this.
   interpolateContext(firstContext,secondContext,progress){
@@ -235,13 +304,20 @@ export function createFullFaceMorph(first,second,skinTriangles,faceOval,{strengt
    const t=Math.max(0,Math.min(1,progress));
    if(t===0)return clone(firstContext);if(t===1)return clone(secondContext);
    if(!poseNormalization)return firstContext.map((p,i)=>lerp(p,secondContext[i],t));
+   // Head-ring points follow the rigid pose at the depth of their face-oval landmark.
+   if(pose&&firstContext.length===faceOval.length){
+    const f=pose.frameAt(t),zOf=(points,k)=>points[faceOval[k]].z;
+    return firstContext.map((p,k)=>{const u=pose.frontal({x:p.x,y:p.y,z:zOf(first,k)},pose.A),v=pose.frontal({x:secondContext[k].x,y:secondContext[k].y,z:zOf(second,k)},pose.B);
+     const q=pose.place({x:u.x+(v.x-u.x)*t,y:u.y+(v.y-u.y)*t,z:u.z+(v.z-u.z)*t},f);return {x:q.x,y:q.y}});
+   }
    const contextA=normalizeFace(firstContext,frameA),contextB=normalizeFace(secondContext,frameB),frame=interpolateFrame(frameA,frameB,t);
    return contextA.map((p,i)=>placeFace(lerp(p,contextB[i],t),frame));
   },
   sample(progress){
    if(!Number.isFinite(progress))return null;
-   const t=Math.max(0,Math.min(1,progress));
-   return {raw1:clone(a),raw2:clone(b),target:targetAt(t,regularization),
-    triangles,t,textureMix:t,faceCount:count,regularization,irisAnchors,eyeTopology};
+   const t=Math.max(0,Math.min(1,progress)),target=targetAt(t,regularization),depth=hasDepth?depthAt(t):null;
+   return {raw1:clone(a),raw2:clone(b),target,
+    triangles,t,textureMix:t,faceCount:count,regularization,irisAnchors,eyeTopology,
+    ...(depth?{depth}:{}),...(visibilityAt(t,target,depth)||{})};
   }};
 }

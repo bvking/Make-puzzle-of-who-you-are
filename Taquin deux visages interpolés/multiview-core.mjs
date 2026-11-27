@@ -1,4 +1,12 @@
+import { poseAngles, weakPerspectiveHeadPose } from './head-pose.mjs';
+
 const EPSILON = 1e-8;
+// C10: yaw/pitch come from a weak-perspective Procrustes fit of the canonical
+// MediaPipe face (image x/y only), in the historical UI unit where 1 = 45°
+// (angleLabel, POSE_BINS). The former nose/cheek heuristic saturated near ±1 and
+// displayed about −44° for a head turned by about 20–24°; it remains as fallback.
+export const FIX_DERIVE_POSE_PROCRUSTES = true;
+const POSE_UNIT = Math.PI / 4;
 
 export const POSE_BINS = Object.freeze([-0.72, -0.48, -0.24, 0, 0.24, 0.48, 0.72]);
 
@@ -130,8 +138,11 @@ export function derivePose(landmarks, faceOval = []) {
   const cheekLeft = Math.abs(leftCheek.x - nose.x);
   const cheekRight = Math.abs(rightCheek.x - nose.x);
   const cheekAsymmetry = (cheekLeft - cheekRight) / Math.max(0.05, cheekLeft + cheekRight);
-  const yaw = clamp(nose.x * 1.45 + cheekAsymmetry * 0.85, -1, 1);
-  const pitch = clamp((nose.y - 0.73) * 1.15 + (mouthCenter.y - 1.22) * 0.3, -1, 1);
+  const head = FIX_DERIVE_POSE_PROCRUSTES ? weakPerspectiveHeadPose(landmarks) : null;
+  const angles = head?.usable ? poseAngles(head.rotation) : null;
+  // Same sign convention as the heuristic: yaw < 0 when the face turns toward the image left.
+  const yaw = angles ? clamp(-angles.yaw / POSE_UNIT, -2, 2) : clamp(nose.x * 1.45 + cheekAsymmetry * 0.85, -1, 1);
+  const pitch = angles ? clamp(angles.pitch / POSE_UNIT, -2, 2) : clamp((nose.y - 0.73) * 1.15 + (mouthCenter.y - 1.22) * 0.3, -1, 1);
   const ovalPoints = faceOval.map((id) => landmarks[id]).filter((point) => point && Number.isFinite(point.x) && Number.isFinite(point.y));
   const xs = ovalPoints.map((point) => point.x);
   const ys = ovalPoints.map((point) => point.y);

@@ -2,8 +2,20 @@
 // a metric head reconstruction: ears, hair, the back of the head and unseen
 // textures are absent. No source image or landmark is retained outside memory.
 import {MOUTH_UPPER,MOUTH_LOWER} from './full-face-morph.mjs';
+import {rigidHeadPose} from './head-pose.mjs';
+import {sourceConfidence,mirrorTwins,sourceBlend,synthesizedShare,vertexStretch,vertexFacing} from './source-visibility.mjs';
 
 export const MAX_SURFACE_ANGLE=25*Math.PI/180;
+// C10: rotation and scale of each face come from a weighted Procrustes fit of the
+// canonical MediaPipe face (33 rigid landmarks), not from the eye/forehead frame
+// whose pitch follows each person's forehead slope. The eye centre stays the anchor.
+export const FIX_POSE_PROCRUSTES=true;
+// C5: each photo is weighted per vertex by how well it observed that vertex
+// (facing, unoccluded, not grazing) instead of the uniform t.
+export const FIX_SOURCE_VISIBILITY=true;
+// C5: where neither weighted photo observed a vertex, its left/right twin is
+// sampled instead; such texels are synthesized and reported (synthesizedShare).
+export const FIX_MIRROR_COMPLETION=true;
 const finite=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Number.isFinite(p.z);
 const add=(a,b)=>({x:a.x+b.x,y:a.y+b.y,z:a.z+b.z});
 const sub=(a,b)=>({x:a.x-b.x,y:a.y-b.y,z:a.z-b.z});
@@ -39,6 +51,11 @@ function frame(points){
  const left=mix(points[33],points[133],.5),right=mix(points[362],points[263],.5),center=mix(left,right,.5);
  const eyeAxis=sub(right,left),scale=length(eyeAxis),x=unit(eyeAxis);
  if(!x||scale<1e-5)return null;
+ if(FIX_POSE_PROCRUSTES){
+  const pose=rigidHeadPose(points);if(!pose?.usable)return null;
+  const r=pose.rotation,axes=[0,1,2].map(c=>({x:r[c],y:r[3+c],z:r[6+c]}));
+  return {center,scale:pose.scale,axes,q:quaternion(axes)};
+ }
  // The forehead supplies the second axis. Orthogonalization preserves a
  // proper rotation, rather than interpolating a skewed or shrinking matrix.
  const down=sub(center,points[10]),y=unit(sub(down,mul(x,dot(down,x))));
@@ -94,6 +111,17 @@ export function createFaceSurface3D(first,second,triangles,{faceOval=[],size=768
   const next=(i+1)%mouthBoundary.length,inner=count+i,innerNext=count+next;
   rawTriangles.push([mouthBoundary[i],mouthBoundary[next],inner],[mouthBoundary[next],innerNext,inner],[inner,innerNext,vertexCount-1]);
  }
+ // Once per pair. Cavity vertices are textured through the opening map and
+ // keep full confidence; a missing estimate keeps the former uniform blend.
+ const surfaceTriangles=rawTriangles.filter(ids=>ids.every(id=>id<count));
+ const observedA=FIX_SOURCE_VISIBILITY?sourceConfidence(a,surfaceTriangles):null,observedB=observedA&&sourceConfidence(b,surfaceTriangles);
+ const visibility=observedA&&observedB?{a:new Float32Array(vertexCount).fill(1),b:new Float32Array(vertexCount).fill(1),
+  twins:FIX_MIRROR_COMPLETION?mirrorTwins(vertexCount,count):new Int32Array(vertexCount).fill(-1)}:null;
+ let uvMirror=null;
+ if(visibility){
+  visibility.a.set(observedA);visibility.b.set(observedB);uvMirror=new Float32Array(vertexCount*4);
+  for(let i=0;i<vertexCount;i++){const j=visibility.twins[i]>=0?visibility.twins[i]:i;uvMirror.set([uvA[j*2],uvA[j*2+1],uvB[j*2],uvB[j*2+1]],i*4)}
+ }
  const centerFrame=t=>({center:mix(fa.center,fb.center,t),scale:Math.exp((1-t)*Math.log(fa.scale)+t*Math.log(fb.scale)),q:slerp(fa.q,fb.q,t)});
  const targetAt=t=>{
   const f=centerFrame(t),shape=shapeA.map((p,i)=>mix(p,shapeB[i],t));
@@ -117,7 +145,7 @@ export function createFaceSurface3D(first,second,triangles,{faceOval=[],size=768
  const radius=Math.max(...shapeA.concat(shapeB).map(length)) * Math.max(fa.scale,fb.scale)*1.4;
  const depthProjectionScale=Math.min(1,.95/Math.max(1e-9,2*radius));
  const metadata=Object.freeze({kind:'estimated-open-face-surface',metric:false,depthSource:'mediapipe-relative-z',projection:'weak-perspective',
-  poseInterpolation:'orthonormal-eye-frame-quaternion',mouthCavity:hasCavity?'bounded-aperture-heuristic':'none',
+  poseInterpolation:FIX_POSE_PROCRUSTES?'canonical-procrustes-quaternion':'orthonormal-eye-frame-quaternion',mouthCavity:hasCavity?'bounded-aperture-heuristic':'none',
   limitation:'Surface faciale ouverte estimée ; aucun crâne, cheveux ni texture cachée reconstruits.',depthProjectionScale});
  return {metadata,vertexCount,landmarkCount:count,size,hasCavity,
   sample(progress,{yaw=0,pitch=0}={}){
@@ -139,9 +167,26 @@ export function createFaceSurface3D(first,second,triangles,{faceOval=[],size=768
    for(let i=0;i<vertexCount;i++){
     const n=unit({x:accumulation[i*3],y:accumulation[i*3+1],z:accumulation[i*3+2]})||{x:0,y:0,z:-1};normals.set([n.x,n.y,n.z],i*3);
    }
+   // Distance between where each vertex is drawn and where each photo saw it.
+   let blend=null,synthesized=0;
+   if(visibility){
+    const distanceA=new Float32Array(vertexCount),distanceB=new Float32Array(vertexCount),drawn=new Float64Array(vertexCount*2);
+    for(let i=0;i<vertexCount;i++){
+     const x=(positions[i*3]+1)/2,y=(1-positions[i*3+1])/2;drawn[i*2]=x;drawn[i*2+1]=y;
+     distanceA[i]=Math.hypot(x-uvA[i*2],y-uvA[i*2+1])*size;distanceB[i]=Math.hypot(x-uvB[i*2],y-uvB[i*2+1])*size;
+    }
+    // Texel magnification of each photo (and of its mirrored twin) in this view.
+    const stretch={a:vertexStretch(drawn,uvA,surfaceTriangles),b:vertexStretch(drawn,uvB,surfaceTriangles),
+     mirrorA:vertexStretch(drawn,uvA,surfaceTriangles,{map:visibility.twins}),mirrorB:vertexStretch(drawn,uvB,surfaceTriangles,{map:visibility.twins})};
+    // Facing of the drawn surface (camera x right, y up, z away -> image axes).
+    const facing=vertexFacing(Float64Array.from({length:vertexCount*3},(_,k)=>k%3===1?-camera[k]:camera[k]),surfaceTriangles);
+    blend=sourceBlend(t,visibility.a,visibility.b,visibility.twins,distanceA,distanceB,stretch,facing).blend;
+    synthesized=synthesizedShare(t,blend,positions,indices,3);
+   }
    // Buffers belong to this sample: callers cannot mutate later geometry by
    // editing a previous frame or the constructor's source arrays.
    return {positions,normals,uvA:uvA.slice(),uvB:uvB.slice(),indices:indices.slice(),mixUV,cavity:cavity.slice(),textureMix:t,
+    ...(blend?{sourceBlend:blend,uvMirror:uvMirror.slice(),synthesizedShare:synthesized}:{}),
     points:points.slice(0,count).map(p=>({...p})),mouthCavityDepth:depth,yaw:turn,pitch:tilt,metadata};
   }
  };

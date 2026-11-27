@@ -265,7 +265,7 @@ const state={
  segmenter:null,segmenterCtor:null,visionFileset:null,segmenterPromise:null,segmenterGeneration:0,segmentationState:'loading',headRings:[],headTopology:{version:-1,amount:0,metrics:null},
  sessions:[[],[]],selectedPair:null,commonViewRange:null,scan:{running:false,raf:0,generation:0,startedAt:0,lastSampleAt:0,sampling:false,duration:12500,lastAnnouncementAt:0},applyingPair:false,
  pair:{status:'empty',score:null,reasons:[],advice:[],metrics:null,hint:''},
- mode:'canvas',surfaceMaterial:'clay',surfaceYaw:0,surfacePitch:0,surface3DCache:null,surface3DRenderer:null,regionMix:{left:0,right:0,leftEye:1,rightEye:1,nose:0,mouth:1},regionFeather:.5,regionHarmony:0,regionAnimationStyle:'progressive',regionCache:null,
+ mode:'canvas',surfaceMaterial:'clay',surfaceYaw:0,surfacePitch:0,surface3DCache:null,surface3DRenderer:null,showSynthesized:/[?&]synthese(=|&|$)/.test(location.search),regionMix:{left:0,right:0,leftEye:1,rightEye:1,nose:0,mouth:1},regionFeather:.5,regionHarmony:0,regionAnimationStyle:'progressive',regionCache:null,
  meshTriangles:[],morphTriangles:[],morphTrianglesVersion:-1,morphTopologyVersion:0,previewTriangles:[],previewTrianglesVersion:-1,validatedControls:{x:0,y:0,s:1,r:0},faceOval:FALLBACK_FACE_OVAL.slice(),
  buffers:new Map(),webgl:null,photoVersion:0,stabilizedCache:{key:'',geometry:null,fit:null,warning:''},lighting:{version:-1,corrected:null,blended:null,blendKey:'',stats:null},renderQueued:false,quickRenderQueued:false,accurateRenderTimer:null,
  animation:{running:false,raf:0,autoStartRaf:0,exporting:false,phase:0,ramp:0,lastTick:0,lastRender:0,randomSeed:137,styleTransition:null,baseControls:null,baseRegionMix:null,lastFrame:null,frozenFrame:null,userFrozen:false,resumeAfterGame:false,resumeAfterMotion:false,resumeOnPageShow:false}
@@ -676,7 +676,7 @@ function photo2Matrix(v,strength=1){
  return{a,b,c,d,e:partialCenterX-a*cx-c*cy,f:partialCenterY-b*cx-d*cy}
 }
 function mapPoint(m,p){return{x:m.a*p.x+m.c*p.y+m.e,y:m.b*p.x+m.d*p.y+m.f}}
-function landmarkPoints(index){return state.marks[index]?.map(p=>({x:p.x*SIZE,y:p.y*SIZE}))||null}
+function landmarkPoints(index){return state.marks[index]?.map(p=>({x:p.x*SIZE,y:p.y*SIZE,z:p.z*SIZE}))||null}
 function hasLandmarkPair(){return state.meshTriangles.length>800&&state.faceOval.length>=30&&state.marks[0]?.length>=468&&state.marks[1]?.length>=468}
 function canMeshMorph(){return hasLandmarkPair()&&pairUsable()}
 function rawFaceLightingMask(index,size,scale=1,blur=0){
@@ -971,10 +971,32 @@ function fullMorphGeometry(v,{validateOnly=false}={}){
  face.interpolateContext=state.fullMorphCache.model.interpolateContext;
  face.sampleFace=t=>state.fullMorphCache.model.sample(t)?.target;
  const portrait=fullFrameGeometry(face);if(!portrait)return null;
- return {...portrait,triangles:portrait.contextTriangles.concat(face.triangles),
+ return {...portrait,...fullFrameVisibility(face,portrait),triangles:portrait.contextTriangles.concat(face.triangles),
   fullMorph:true,regularization:face.regularization,textureMix:face.t,irisAnchors:face.irisAnchors,
   openingVisibility:state.fullMorphCache.visibility?.sample(face.t,face.target),
   sourceKey:'full-raw|'+state.photoVersion};
+}
+// C5: the head and frame rings extend the face oval behind it (a fold of the
+// turned cheek must never be covered by background), keep the plain blend and
+// sample their own texels. Face vertices carry the model's depth and blend.
+function fullFrameVisibility(face,portrait){
+ const count=face.target?.length,total=portrait.target?.length,ring=state.faceOval.length,out={};
+ if(!(count>=468&&total>count&&ring>0&&(total-count)%ring===0))return out;
+ if(face.depth?.length===count){
+  const depth=new Float32Array(total),spacing=Math.hypot(face.target[263].x-face.target[33].x,face.target[263].y-face.target[33].y);depth.set(face.depth);
+  for(let k=count;k<total;k++)depth[k]=face.depth[state.faceOval[(k-count)%ring]]+.25*spacing*(1+Math.floor((k-count)/ring));
+  out.depth=depth;
+ }
+ if(face.sourceBlend?.length===count*4&&face.mirrorTwins?.length===count){
+  const blend=new Float32Array(total*4).fill(1),mirror=new Float32Array(total*4);
+  for(let k=0;k<total;k++){
+   if(k<count)blend.set(face.sourceBlend.subarray(k*4,k*4+4),k*4);else blend.set([1,1,0,0],k*4);
+   const j=k<count&&face.mirrorTwins[k]>=0?face.mirrorTwins[k]:k;
+   mirror.set([portrait.raw1[j].x/SIZE,portrait.raw1[j].y/SIZE,portrait.raw2[j].x/SIZE,portrait.raw2[j].y/SIZE],k*4);
+  }
+  Object.assign(out,{sourceBlend:blend,uvMirror:mirror,synthesizedShare:face.synthesizedShare||0});
+ }
+ return out;
 }
 // One target-space texture-weight map for both renderers. Only inner cavities
 // may depart from the global identity blend; lips, skin and glasses stay at t.
@@ -1016,8 +1038,10 @@ function renderFullMorph(canvas,v,sourceOverrides=null){
   console.warn('Morphing complet : repli Canvas 2D',error);
   const result=renderCanvasMorph(canvas,v,geometry,sources);if(result.fallback)return result;
  }
- return{fallback:false,renderer,message:'Morphing complet · visage A → B · '+Math.round(v.a*100)+' % · '+
-  'taille et inclinaison progressives · intérieur des yeux et de la bouche adapté · qualité visuelle à vérifier'};
+ // C5: texels completed from the mirrored side were never observed; say so.
+ const synthesized=renderer==='webgl'&&geometry.synthesizedShare>.0005?` · ${(geometry.synthesizedShare*100).toFixed(1).replace('.',',')} % de texture synthétisée par symétrie (non observée)`:'';
+ return{fallback:false,renderer,synthesizedShare:renderer==='webgl'?geometry.synthesizedShare||0:0,message:'Morphing complet · visage A → B · '+Math.round(v.a*100)+' % · '+
+  'taille et inclinaison progressives · intérieur des yeux et de la bouche adapté · qualité visuelle à vérifier'+synthesized};
 }
 // This is an open estimated 3D surface, not a metric head scan. Geometry
 // and depth are morphed before rasterization; a real depth buffer resolves occlusion.
@@ -1049,9 +1073,11 @@ function renderSurface3DMorph(canvas,v,sourceOverrides=null,{material=state.surf
   const target=geometry.points.map(p=>({x:p.x*SIZE,y:p.y*SIZE}));
   const mix=material==='texture'?openingMixMap({t:v.a,sourceKey:'surface3d',openingVisibility:state.fullMorphCache.visibility?.sample(v.a,target)},canvas.width):null;
   if(!state.surface3DRenderer)state.surface3DRenderer=createSurface3DRenderer({onContextChange:()=>scheduleRender()});
-  const image=state.surface3DRenderer.render({geometry,sources:sourceOverrides||state.photos,size:canvas.width,material,textureVersion:sourceOverrides?null:state.photoVersion,mixMap:mix?{canvas:mix.canvas,key:mix.key}:null});
+  const image=state.surface3DRenderer.render({geometry,sources:sourceOverrides||state.photos,size:canvas.width,material,textureVersion:sourceOverrides?null:state.photoVersion,mixMap:mix?{canvas:mix.canvas,key:mix.key}:null,showSynthesized:state.showSynthesized});
   ctx.drawImage(image,0,0,canvas.width,canvas.height);
-  return{fallback:false,renderer:'webgl',surface3d:true,message:`Surface 3D estimée · ${Math.round(v.a*100)} % · ${material==='clay'?'argile éclairée':'photos projetées'} · relief et expression interpolés · profondeur approximative`};
+  // C5: texels completed from the mirrored side were never observed; say so.
+  const synthesized=material==='texture'&&geometry.synthesizedShare>.0005?` · ${(geometry.synthesizedShare*100).toFixed(1).replace('.',',')} % de texture synthétisée par symétrie (non observée)`:'';
+  return{fallback:false,renderer:'webgl',surface3d:true,synthesizedShare:material==='texture'?geometry.synthesizedShare||0:0,message:`Surface 3D estimée · ${Math.round(v.a*100)} % · ${material==='clay'?'argile éclairée':'photos projetées'} · relief et expression interpolés · profondeur approximative${synthesized}`};
  }catch(error){return{fallback:true,renderer:'unavailable',surface3d:true,message:'Surface 3D indisponible : '+(error.message||error)}}
 }
 function disposeSurface3D(){state.surface3DRenderer?.dispose();state.surface3DRenderer=null;state.surface3DCache=null}
@@ -1131,10 +1157,15 @@ function morphTopologyMatches(indices,triangles){
 }
 function renderCanvasMorph(canvas,v,providedGeometry=null,sourceOverrides=null){
  if(!providedGeometry){if(v.a<=.0001)return renderPortraitEndpoint(canvas,0,sourceOverrides?.[0]);if(v.a>=.9999)return renderPortraitEndpoint(canvas,1,sourceOverrides?.[1])}const faceGeometry=providedGeometry||meshGeometry(v),geometry=providedGeometry?.contextTriangles?providedGeometry:faceGeometry&&fullFrameGeometry(faceGeometry);if(!geometry)return renderAlphaFallback(canvas,v);const size=canvas.width;
- const sources=sourceOverrides||[state.photos[0],morphPhoto(1)],triangles=geometry.triangles,warpA=warpImage('warpA',size,sources[0],geometry.raw1,geometry.target,triangles),warpB=warpImage('warpB',size,sources[1],geometry.raw2,geometry.target,triangles);
+ const sources=sourceOverrides||[state.photos[0],morphPhoto(1)],triangles=depthSortedTriangles(geometry.triangles,geometry.depth),warpA=warpImage('warpA',size,sources[0],geometry.raw1,geometry.target,triangles),warpB=warpImage('warpB',size,sources[1],geometry.raw2,geometry.target,triangles);
  const mixed=getBuffer('mixedFace',size),mctx=mixed.getContext('2d'),pixelsA=warpA.getContext('2d').getImageData(0,0,size,size),pixelsB=warpB.getContext('2d').getImageData(0,0,size,size);blendMorphPixels(pixelsA.data,pixelsB.data,geometry.textureMix??geometry.t,pixelsA.data,openingMixMap(geometry,size)?.weights);mctx.putImageData(pixelsA,0,0);
  const ctx=canvas.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';ctx.clearRect(0,0,size,size);ctx.fillStyle='#fff';ctx.fillRect(0,0,size,size);ctx.drawImage(mixed,0,0);
  return{fallback:false,renderer:'canvas',message:`Morphing du portrait complet Canvas 2D · ${lightingStatus()} · ${triangles.length} triangles.`}
+}
+// C5: without a depth buffer, nearer triangles are drawn last (painter's order).
+function depthSortedTriangles(triangles,depth){
+ if(!depth)return triangles;
+ return triangles.map(ids=>({ids,z:(depth[ids[0]]+depth[ids[1]]+depth[ids[2]])/3})).sort((p,q)=>q.z-p.z).map(entry=>entry.ids);
 }
 
 function compileShader(gl,type,source){
@@ -1146,31 +1177,31 @@ function assertWebGL(gl,label){
 }
 function createWebGLResources(renderer){
  const {gl}=renderer;while(gl.getError()!==gl.NO_ERROR){}
- const vertex=compileShader(gl,gl.VERTEX_SHADER,'attribute vec2 aPosition;attribute vec2 aUv1;attribute vec2 aUv2;uniform vec2 uResolution;varying vec2 vUv1;varying vec2 vUv2;varying vec2 vTargetUv;void main(){vTargetUv=aPosition/uResolution;vec2 clip=vTargetUv*2.0-1.0;gl_Position=vec4(clip.x,-clip.y,0.0,1.0);vUv1=aUv1;vUv2=aUv2;}');
- const fragment=compileShader(gl,gl.FRAGMENT_SHADER,'#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nuniform sampler2D uTexture1;uniform sampler2D uTexture2;uniform float uMix;uniform float uOpeningMix;uniform sampler2D uTextureMix;varying vec2 vUv1;varying vec2 vUv2;varying vec2 vTargetUv;vec3 toLinear(vec3 c){vec3 low=c/12.92;vec3 high=pow((c+0.055)/1.055,vec3(2.4));return mix(low,high,step(vec3(0.04045),c));}vec3 toSrgb(vec3 c){c=clamp(c,vec3(0.0),vec3(1.0));vec3 low=c*12.92;vec3 high=1.055*pow(c,vec3(1.0/2.4))-0.055;return mix(low,high,step(vec3(0.0031308),c));}void main(){vec4 a=texture2D(uTexture1,vUv1);vec4 b=texture2D(uTexture2,vUv2);float amount=uMix;if(uOpeningMix>0.5){vec2 encoded=texture2D(uTextureMix,vTargetUv).rg;amount=dot(encoded,vec2(256.0/257.0,1.0/257.0));}float weightA=a.a*(1.0-amount);float weightB=b.a*amount;float alpha=weightA+weightB;vec3 linearColor=alpha>0.0?(toLinear(a.rgb)*weightA+toLinear(b.rgb)*weightB)/alpha:vec3(0.0);gl_FragColor=vec4(toSrgb(linearColor),alpha);}');
- const program=gl.createProgram();if(!program)throw new Error('Création du programme WebGL impossible');gl.attachShader(program,vertex);gl.attachShader(program,fragment);gl.linkProgram(program);
+ const vertex=compileShader(gl,gl.VERTEX_SHADER,'attribute vec2 aPosition;attribute vec2 aUv1;attribute vec2 aUv2;attribute float aDepth;attribute vec4 aBlend;attribute vec4 aUvMirror;uniform vec2 uResolution;uniform float uDepthScale;varying vec2 vUv1;varying vec2 vUv2;varying vec2 vTargetUv;varying vec4 vBlend;varying vec4 vUvMirror;void main(){vTargetUv=aPosition/uResolution;vec2 clip=vTargetUv*2.0-1.0;gl_Position=vec4(clip.x,-clip.y,clamp(aDepth*uDepthScale,-1.0,1.0),1.0);vUv1=aUv1;vUv2=aUv2;vBlend=aBlend;vUvMirror=aUvMirror;}');
+ const fragment=compileShader(gl,gl.FRAGMENT_SHADER,'#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nuniform sampler2D uTexture1;uniform sampler2D uTexture2;uniform float uMix;uniform float uOpeningMix;uniform sampler2D uTextureMix;uniform float uShowSynthesized;varying vec2 vUv1;varying vec2 vUv2;varying vec2 vTargetUv;varying vec4 vBlend;varying vec4 vUvMirror;vec3 toLinear(vec3 c){vec3 low=c/12.92;vec3 high=pow((c+0.055)/1.055,vec3(2.4));return mix(low,high,step(vec3(0.04045),c));}vec3 toSrgb(vec3 c){c=clamp(c,vec3(0.0),vec3(1.0));vec3 low=c*12.92;vec3 high=1.055*pow(c,vec3(1.0/2.4))-0.055;return mix(low,high,step(vec3(0.0031308),c));}void main(){vec4 a=texture2D(uTexture1,vUv1);vec4 b=texture2D(uTexture2,vUv2);float amount=uMix;if(uOpeningMix>0.5){vec2 encoded=texture2D(uTextureMix,vTargetUv).rg;amount=dot(encoded,vec2(256.0/257.0,1.0/257.0));}vec3 colorA=mix(toLinear(a.rgb),toLinear(texture2D(uTexture1,vUvMirror.xy).rgb),vBlend.z);vec3 colorB=mix(toLinear(b.rgb),toLinear(texture2D(uTexture2,vUvMirror.zw).rgb),vBlend.w);float mixB=amount;float support=(1.0-amount)*vBlend.x+amount*vBlend.y;if(vBlend.x!=vBlend.y&&support>1e-4)mixB=amount*vBlend.y/support;if(amount<=0.0)mixB=0.0;if(amount>=1.0)mixB=1.0;float weightA=a.a*(1.0-mixB);float weightB=b.a*mixB;float alpha=weightA+weightB;vec3 linearColor=alpha>0.0?(colorA*weightA+colorB*weightB)/alpha:vec3(0.0);if(uShowSynthesized>0.5)linearColor=mix(linearColor,vec3(1.0,0.0,1.0),0.7*clamp((1.0-mixB)*vBlend.z+mixB*vBlend.w,0.0,1.0));gl_FragColor=vec4(toSrgb(linearColor),alpha);}');
+ const program=gl.createProgram();if(!program)throw new Error('Création du programme WebGL impossible');gl.attachShader(program,vertex);gl.attachShader(program,fragment);gl.bindAttribLocation(program,0,'aPosition');gl.linkProgram(program);
  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program)||'Erreur programme WebGL');gl.deleteShader(vertex);gl.deleteShader(fragment);
- Object.assign(renderer,{program,position:gl.createBuffer(),uv1:gl.createBuffer(),uv2:gl.createBuffer(),index:gl.createBuffer(),tex1:gl.createTexture(),tex2:gl.createTexture(),texMix:gl.createTexture(),textureVersion:-1,mixVersion:null});
- if(!renderer.position||!renderer.uv1||!renderer.uv2||!renderer.index||!renderer.tex1||!renderer.tex2||!renderer.texMix)throw new Error('Ressource WebGL indisponible');
+ Object.assign(renderer,{program,position:gl.createBuffer(),uv1:gl.createBuffer(),uv2:gl.createBuffer(),depth:gl.createBuffer(),blend:gl.createBuffer(),uvMirror:gl.createBuffer(),index:gl.createBuffer(),tex1:gl.createTexture(),tex2:gl.createTexture(),texMix:gl.createTexture(),textureVersion:-1,mixVersion:null});
+ if(!renderer.position||!renderer.uv1||!renderer.uv2||!renderer.depth||!renderer.blend||!renderer.uvMirror||!renderer.index||!renderer.tex1||!renderer.tex2||!renderer.texMix)throw new Error('Ressource WebGL indisponible');
  // Even when disabled, every sampler must have a complete texture in WebGL 1.
  gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,renderer.texMix);
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([0,0,0,255]));
- renderer.locations={position:gl.getAttribLocation(program,'aPosition'),uv1:gl.getAttribLocation(program,'aUv1'),uv2:gl.getAttribLocation(program,'aUv2'),resolution:gl.getUniformLocation(program,'uResolution'),mix:gl.getUniformLocation(program,'uMix'),openingMix:gl.getUniformLocation(program,'uOpeningMix'),textureMix:gl.getUniformLocation(program,'uTextureMix'),texture1:gl.getUniformLocation(program,'uTexture1'),texture2:gl.getUniformLocation(program,'uTexture2')};
- if(renderer.locations.position<0||renderer.locations.uv1<0||renderer.locations.uv2<0||!renderer.locations.resolution||!renderer.locations.mix||!renderer.locations.openingMix||!renderer.locations.textureMix||!renderer.locations.texture1||!renderer.locations.texture2)throw new Error('Attribut ou uniforme WebGL introuvable');
+ renderer.locations={position:gl.getAttribLocation(program,'aPosition'),uv1:gl.getAttribLocation(program,'aUv1'),uv2:gl.getAttribLocation(program,'aUv2'),resolution:gl.getUniformLocation(program,'uResolution'),mix:gl.getUniformLocation(program,'uMix'),openingMix:gl.getUniformLocation(program,'uOpeningMix'),textureMix:gl.getUniformLocation(program,'uTextureMix'),texture1:gl.getUniformLocation(program,'uTexture1'),texture2:gl.getUniformLocation(program,'uTexture2'),depth:gl.getAttribLocation(program,'aDepth'),blend:gl.getAttribLocation(program,'aBlend'),uvMirror:gl.getAttribLocation(program,'aUvMirror'),depthScale:gl.getUniformLocation(program,'uDepthScale'),showSynthesized:gl.getUniformLocation(program,'uShowSynthesized')};
+ if(renderer.locations.position<0||renderer.locations.uv1<0||renderer.locations.uv2<0||!renderer.locations.resolution||!renderer.locations.mix||!renderer.locations.openingMix||!renderer.locations.textureMix||!renderer.locations.texture1||!renderer.locations.texture2||renderer.locations.depth<0||renderer.locations.blend<0||renderer.locations.uvMirror<0||!renderer.locations.depthScale||!renderer.locations.showSynthesized)throw new Error('Attribut ou uniforme WebGL introuvable');
  Object.assign(renderer,{indexVersion:'',indexCount:0,indices:null});assertWebGL(gl,'Initialisation');renderer.failed=false;renderer.lost=false
 }
 function disposeWebGL(renderer){
  if(!renderer?.gl||renderer.gl.isContextLost())return;const gl=renderer.gl;
- for(const buffer of [renderer.position,renderer.uv1,renderer.uv2,renderer.index])if(buffer)gl.deleteBuffer(buffer);
+ for(const buffer of [renderer.position,renderer.uv1,renderer.uv2,renderer.depth,renderer.blend,renderer.uvMirror,renderer.index])if(buffer)gl.deleteBuffer(buffer);
  for(const texture of [renderer.tex1,renderer.tex2,renderer.texMix])if(texture)gl.deleteTexture(texture);if(renderer.program)gl.deleteProgram(renderer.program)
 }
 function initWebGLRenderer(){
  if(state.webgl&&!state.webgl.failed)return state.webgl;
  if(state.webgl?.failed&&performance.now()-(state.webgl.failedAt||0)<3000)return state.webgl;
  if(state.webgl){disposeWebGL(state.webgl);state.webgl=null}
- const canvas=makeCanvas(PREVIEW_SIZE),attributes={alpha:true,depth:false,stencil:false,antialias:true,premultipliedAlpha:true,preserveDrawingBuffer:true};
+ const canvas=makeCanvas(PREVIEW_SIZE),attributes={alpha:true,depth:true,stencil:false,antialias:true,premultipliedAlpha:true,preserveDrawingBuffer:true};
  let gl=null;try{gl=canvas.getContext('webgl',attributes)||canvas.getContext('experimental-webgl',attributes)}catch(e){state.webgl={failed:true,error:e.message||String(e),failedAt:performance.now()};return state.webgl}
  if(!gl){state.webgl={failed:true,error:'WebGL indisponible',failedAt:performance.now()};return state.webgl}
  const renderer={canvas,gl,textureVersion:-1,lost:false,failed:false,failedAt:0};
@@ -1186,7 +1217,9 @@ function uploadTexture(gl,texture,image,unit){
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image)
 }
-function uploadAttribute(gl,buffer,location,data){gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,data,gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(location);gl.vertexAttribPointer(location,2,gl.FLOAT,false,0,0)}
+function uploadAttribute(gl,buffer,location,data,size=2){gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,data,gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(location);gl.vertexAttribPointer(location,size,gl.FLOAT,false,0,0)}
+// Absent per-vertex data becomes a constant attribute (no depth, equal confidence).
+function optionalAttribute(gl,buffer,location,data,size,fallback){if(data){uploadAttribute(gl,buffer,location,data,size);return}gl.disableVertexAttribArray(location);gl.vertexAttrib4f(location,...fallback)}
 function renderWebGLFace(size,geometry,sourceOverrides=null){
  const r=initWebGLRenderer();if(r.failed||r.lost)return null;const {gl}=r;if(gl.isContextLost()){r.lost=true;return null}while(gl.getError()!==gl.NO_ERROR){}if(r.canvas.width!==size||r.canvas.height!==size){r.canvas.width=r.canvas.height=size}
  gl.viewport(0,0,size,size);gl.useProgram(r.program);
@@ -1197,9 +1230,13 @@ function renderWebGLFace(size,geometry,sourceOverrides=null){
  gl.uniform1f(r.locations.openingMix,mixMap?1:0);gl.uniform1i(r.locations.textureMix,2);
  const count=geometry.raw1.length,positions=new Float32Array(count*2),uv1=new Float32Array(count*2),uv2=new Float32Array(count*2),q=size/SIZE;
  for(let i=0;i<count;i++){positions[i*2]=geometry.target[i].x*q;positions[i*2+1]=geometry.target[i].y*q;uv1[i*2]=geometry.raw1[i].x/SIZE;uv1[i*2+1]=geometry.raw1[i].y/SIZE;uv2[i*2]=geometry.raw2[i].x/SIZE;uv2[i*2+1]=geometry.raw2[i].y/SIZE}
- uploadAttribute(gl,r.position,r.locations.position,positions);uploadAttribute(gl,r.uv1,r.locations.uv1,uv1);uploadAttribute(gl,r.uv2,r.locations.uv2,uv2);assertWebGL(gl,'Chargement du maillage');
+ uploadAttribute(gl,r.position,r.locations.position,positions);uploadAttribute(gl,r.uv1,r.locations.uv1,uv1);uploadAttribute(gl,r.uv2,r.locations.uv2,uv2);
+ // C5: depth test against folds when depth exists; per-source confidence and mirrored texels.
+ const depth=geometry.depth?.length===count&&gl.getContextAttributes()?.depth?geometry.depth:null,blend=geometry.sourceBlend?.length===count*4&&geometry.uvMirror?.length===count*4;
+ optionalAttribute(gl,r.depth,r.locations.depth,depth,1,[0,0,0,1]);optionalAttribute(gl,r.blend,r.locations.blend,blend?geometry.sourceBlend:null,4,[1,1,0,0]);optionalAttribute(gl,r.uvMirror,r.locations.uvMirror,blend?geometry.uvMirror:null,4,[0,0,0,0]);assertWebGL(gl,'Chargement du maillage');
+ gl.uniform1f(r.locations.depthScale,1/(4*SIZE));gl.uniform1f(r.locations.showSynthesized,blend&&state.showSynthesized?1:0);
  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,r.index);gl.uniform2f(r.locations.resolution,size,size);gl.uniform1f(r.locations.mix,geometry.textureMix??geometry.t);gl.uniform1i(r.locations.texture1,0);gl.uniform1i(r.locations.texture2,1);
- gl.disable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.drawElements(gl.TRIANGLES,r.indexCount,gl.UNSIGNED_SHORT,0);gl.flush();assertWebGL(gl,'Rendu du maillage');return r.canvas
+ if(depth){gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.depthMask(true);gl.clearDepth(1)}else gl.disable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|(depth?gl.DEPTH_BUFFER_BIT:0));gl.drawElements(gl.TRIANGLES,r.indexCount,gl.UNSIGNED_SHORT,0);gl.flush();assertWebGL(gl,'Rendu du maillage');return r.canvas
 }
 function renderWebGLMorph(canvas,v,sourceOverrides=null){
  if(v.a<=.0001)return renderPortraitEndpoint(canvas,0);if(v.a>=.9999)return renderPortraitEndpoint(canvas,1);const faceGeometry=meshGeometry(v),geometry=faceGeometry&&fullFrameGeometry(faceGeometry);if(!geometry)return renderAlphaFallback(canvas,v);

@@ -15,15 +15,19 @@ attribute vec2 aUvA;
 attribute vec2 aUvB;
 attribute vec2 aMixUv;
 attribute float aCavity;
+attribute vec4 aBlend;
+attribute vec4 aUvMirror;
 varying mediump vec3 vNormal;
 varying mediump vec2 vUvA;
 varying mediump vec2 vUvB;
 varying mediump vec2 vMixUv;
 varying mediump float vCavity;
+varying mediump vec4 vBlend;
+varying mediump vec4 vUvMirror;
 void main(){
   gl_Position=vec4(aPosition,1.0);
   vNormal=aNormal;
-  vUvA=aUvA;vUvB=aUvB;vMixUv=aMixUv;vCavity=aCavity;
+  vUvA=aUvA;vUvB=aUvB;vMixUv=aMixUv;vCavity=aCavity;vBlend=aBlend;vUvMirror=aUvMirror;
 }`;
 
 const FRAGMENT_SOURCE=`
@@ -38,11 +42,14 @@ uniform sampler2D uMixMap;
 uniform float uMix;
 uniform float uHasMixMap;
 uniform float uClay;
+uniform float uShowSynthesized;
 varying mediump vec3 vNormal;
 varying mediump vec2 vUvA;
 varying mediump vec2 vUvB;
 varying mediump vec2 vMixUv;
 varying mediump float vCavity;
+varying mediump vec4 vBlend;
+varying mediump vec4 vUvMirror;
 vec3 toLinear(vec3 c){
   return mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),c));
 }
@@ -67,8 +74,17 @@ void main(){
       amount=dot(encoded,vec2(256.0/257.0,1.0/257.0));
     }
     vec4 a=texture2D(uTextureA,vUvA),b=texture2D(uTextureB,vUvB);
-    float weightA=a.a*(1.0-amount),weightB=b.a*amount;
-    color=toLinear(a.rgb)*weightA+toLinear(b.rgb)*weightB+vec3(1.0-weightA-weightB);
+    // Per-source confidence (x: A, y: B) and mirrored share (z: A, w: B), see
+    // source-visibility.mjs. Equal confidences keep the plain amount exactly.
+    vec3 colorA=mix(toLinear(a.rgb),toLinear(texture2D(uTextureA,vUvMirror.xy).rgb),vBlend.z);
+    vec3 colorB=mix(toLinear(b.rgb),toLinear(texture2D(uTextureB,vUvMirror.zw).rgb),vBlend.w);
+    float mixB=amount,support=(1.0-amount)*vBlend.x+amount*vBlend.y;
+    if(vBlend.x!=vBlend.y&&support>1e-4)mixB=amount*vBlend.y/support;
+    if(amount<=0.0)mixB=0.0;
+    if(amount>=1.0)mixB=1.0;
+    float weightA=a.a*(1.0-mixB),weightB=b.a*mixB;
+    color=colorA*weightA+colorB*weightB+vec3(1.0-weightA-weightB);
+    if(uShowSynthesized>0.5)color=mix(color,vec3(1.0,0.0,1.0),0.7*clamp((1.0-mixB)*vBlend.z+mixB*vBlend.w,0.0,1.0));
   }
   gl_FragColor=vec4(toSrgb(color),1.0);
 }`;
@@ -85,6 +101,8 @@ function validateGeometry(geometry){
   for(let i=0;i<geometry.normals.length;i+=3)if(Math.hypot(...geometry.normals.subarray(i,i+3))<1e-8)fail('GEOMETRY','Surface 3D : normale nulle.');
   if(geometry.cavity!=null&&(!finiteArray(geometry.cavity,vertices)||geometry.cavity.some(value=>value<0||value>1)))fail('GEOMETRY','Surface 3D : cavité invalide.');
   if(geometry.mixUV!=null&&!finiteArray(geometry.mixUV,vertices*2))fail('GEOMETRY','Surface 3D : coordonnées de visibilité invalides.');
+  if(geometry.sourceBlend!=null&&(!finiteArray(geometry.sourceBlend,vertices*4)||geometry.sourceBlend.some(value=>value<0||value>1)))fail('GEOMETRY','Surface 3D : poids de visibilité invalides.');
+  if(geometry.uvMirror!=null&&!finiteArray(geometry.uvMirror,vertices*4))fail('GEOMETRY','Surface 3D : coordonnées symétriques invalides.');
   if(!(geometry.indices instanceof Uint16Array)||!geometry.indices.length||geometry.indices.length%3||geometry.indices.some(index=>index>=vertices))fail('GEOMETRY','Surface 3D : topologie invalide.');
   if(!Number.isFinite(geometry.textureMix)||geometry.textureMix<0||geometry.textureMix>1)fail('GEOMETRY','Surface 3D : mélange invalide.');
 }
@@ -130,7 +148,9 @@ function createResources(gl){
       // All samplers are complete, including when the clay material is active.
       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,255,255]));
     }
-    for(const name of ['TextureA','TextureB','MixMap','Mix','HasMixMap','Clay']){
+    // Optional per-vertex visibility data: absent arrays use constant attributes.
+    for(const name of ['Blend','UvMirror'])resources.locations[name]=gl.getAttribLocation(program,`a${name}`);
+    for(const name of ['TextureA','TextureB','MixMap','Mix','HasMixMap','Clay','ShowSynthesized']){
       resources.locations[name]=gl.getUniformLocation(program,`u${name}`);
       if(resources.locations[name]==null)fail('RESOURCE',`Surface 3D : uniforme ${name} indisponible.`);
     }
@@ -149,6 +169,14 @@ function uploadTexture(gl,texture,source,unit){
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
   textureParameters(gl);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);
+}
+
+// Visibility arrays are optional: without them, a constant attribute keeps the
+// former uniform blend ([1,1,0,0]: equal confidence, nothing mirrored).
+function optionalAttribute(gl,resources,name,data,dimensions,fallback,options){
+  const location=resources.locations[name];if(!(location>=0))return;
+  if(data){if(!resources.buffers[name]&&!(resources.buffers[name]=gl.createBuffer()))fail('RESOURCE',`Surface 3D : attribut ${name} indisponible.`);uploadAttribute(gl,resources,name,data,dimensions,options);return}
+  gl.disableVertexAttribArray(location);gl.vertexAttrib4f(location,...fallback);
 }
 
 function uploadAttribute(gl,resources,name,data,dimensions,{stable=false}={}){
@@ -190,7 +218,7 @@ export function createSurface3DRenderer({canvasFactory,onContextChange}={}){
   return{
     get canvas(){return canvas},
     get lost(){return lost},
-    render({geometry,sources,size,material='texture',textureVersion,mixMap=null}={}){
+    render({geometry,sources,size,material='texture',textureVersion,mixMap=null,showSynthesized=false}={}){
       validateGeometry(geometry);
       if(!Number.isInteger(size)||size<1||size>8192)fail('SIZE','Surface 3D : taille de rendu invalide.');
       if(material!=='texture'&&material!=='clay')fail('MATERIAL','Surface 3D : matériau inconnu.');
@@ -206,6 +234,8 @@ export function createSurface3DRenderer({canvasFactory,onContextChange}={}){
       let mixUV=geometry.mixUV;
       if(!mixUV){mixUV=new Float32Array(geometry.positions.length/3*2);for(let i=0;i<mixUV.length/2;i++){mixUV[i*2]=geometry.positions[i*3]*.5+.5;mixUV[i*2+1]=.5-geometry.positions[i*3+1]*.5}}
       uploadAttribute(gl,resources,'MixUv',mixUV,2,{stable:true});
+      optionalAttribute(gl,resources,'Blend',geometry.sourceBlend,4,[1,1,0,0]);
+      optionalAttribute(gl,resources,'UvMirror',geometry.uvMirror,4,[0,0,0,0],{stable:true});
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,resources.buffers.Index);
       if(!equalArray(resources.cached.Index,geometry.indices)){gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,geometry.indices,gl.STATIC_DRAW);resources.cached.Index=geometry.indices.slice()}
       if(material==='texture'){
@@ -221,6 +251,7 @@ export function createSurface3DRenderer({canvasFactory,onContextChange}={}){
       // Rebind each sampler even when cached, so uploads cannot change its unit.
       for(const [unit,name] of ['TextureA','TextureB','MixMap'].entries()){gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,resources.textures[name]);gl.uniform1i(resources.locations[name],unit)}
       gl.uniform1f(resources.locations.Mix,geometry.textureMix);gl.uniform1f(resources.locations.HasMixMap,mixMap&&material==='texture'?1:0);gl.uniform1f(resources.locations.Clay,material==='clay'?1:0);
+      gl.uniform1f(resources.locations.ShowSynthesized,showSynthesized&&material==='texture'?1:0);
       gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.depthMask(true);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);
       gl.clearColor(1,1,1,1);gl.clearDepth(1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
       assertContext(gl);gl.drawElements(gl.TRIANGLES,geometry.indices.length,gl.UNSIGNED_SHORT,0);gl.flush();assertContext(gl);
