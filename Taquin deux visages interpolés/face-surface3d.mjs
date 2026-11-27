@@ -56,16 +56,22 @@ function inspection(point,yaw,pitch){
  return {x:u,y:cp*y-sp*v,z:sp*y+cp*v};
 }
 const mouthBoundary=[...MOUTH_UPPER,...MOUTH_LOWER.slice(1,-1).reverse()];
-function mouthInterior(points){
+// C8: the heuristic recess used to be added along the canonical z axis and was
+// then rotated by the head frame (whose pitch is 13-26 degrees even for frontal
+// photographs), so the projected cavity no longer matched its UVs at 0/100 %
+// (5-12 px). The recess is now applied along the camera axis after placement,
+// and the observed cavity ring is substituted exactly at both endpoints.
+export const CAVITY_RECESS_ALONG_CAMERA=true;
+function mouthInterior(points,{recess=true}={}){
  const center=mouthBoundary.reduce((p,id)=>add(p,mul(points[id],1/mouthBoundary.length)),{x:0,y:0,z:0});
  const width=Math.hypot(points[78].x-points[308].x,points[78].y-points[308].y);
  const opening=Math.hypot(points[13].x-points[14].x,points[13].y-points[14].y);
- const depth=Math.min(width*.3,Math.max(0,opening-width*.025)*.45);
+ const depth=Math.min(width*.3,Math.max(0,opening-width*.025)*.45),offset=recess?depth:0;
  // Only the added recess is heuristic. The observed lip boundary is exact.
- const inner=mouthBoundary.map(id=>{const p=mix(center,points[id],.78);return {...p,z:p.z+depth}});
- return {points:[...inner,{...center,z:center.z+depth}],depth};
+ const inner=mouthBoundary.map(id=>{const p=mix(center,points[id],.78);return {...p,z:p.z+offset}});
+ return {points:[...inner,{...center,z:center.z+offset}],depth};
 }
-function uvInterior(points){const {points:inner}=mouthInterior(points);return inner.map(p=>({x:p.x,y:p.y}))}
+function uvInterior(points){const {points:inner}=mouthInterior(points,{recess:false});return inner.map(p=>({x:p.x,y:p.y}))}
 
 export function createFaceSurface3D(first,second,triangles,{faceOval=[],size=768,mouthCavity=true}={}){
  if(!Array.isArray(first)||!Array.isArray(second)||first.length<468||second.length<468||
@@ -97,11 +103,16 @@ export function createFaceSurface3D(first,second,triangles,{faceOval=[],size=768
  const centerFrame=t=>({center:mix(fa.center,fb.center,t),scale:Math.exp((1-t)*Math.log(fa.scale)+t*Math.log(fb.scale)),q:slerp(fa.q,fb.q,t)});
  const targetAt=t=>{
   const f=centerFrame(t),shape=shapeA.map((p,i)=>mix(p,shapeB[i],t));
-  const mouth=hasCavity?mouthInterior(shape):{points:[],depth:0};
-  const points=shape.concat(mouth.points).map(p=>place(p,f));
+  const mouth=hasCavity?mouthInterior(shape,{recess:!CAVITY_RECESS_ALONG_CAMERA}):{points:[],depth:0};
+  const points=shape.concat(mouth.points).map(p=>place(p,f)),recess=mouth.depth*f.scale;
   // Keep original observed coordinates at endpoints, including tiny details.
-  if(t===0||t===1){const source=t===0?a:b,origin=t===0?fa.center:fb.center;for(let i=0;i<count;i++)points[i]={x:source[i].x,y:source[i].y,z:source[i].z-origin.z}}
-  return {points,depth:mouth.depth*f.scale};
+  if(t===0||t===1){
+   const source=t===0?a:b,origin=t===0?fa.center:fb.center;for(let i=0;i<count;i++)points[i]={x:source[i].x,y:source[i].y,z:source[i].z-origin.z};
+   // The cavity ring is the same observed image-space ring as its UVs.
+   if(hasCavity&&CAVITY_RECESS_ALONG_CAMERA)mouthInterior(source,{recess:false}).points.forEach((p,k)=>{points[count+k]={x:p.x,y:p.y,z:p.z-origin.z}});
+  }
+  if(hasCavity&&CAVITY_RECESS_ALONG_CAMERA)for(let i=count;i<points.length;i++)points[i]={...points[i],z:points[i].z+recess};
+  return {points,depth:recess};
  };
  const start=targetAt(0).points,end=targetAt(1).points;
  const area=(p,q,r)=>(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
