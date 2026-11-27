@@ -1,0 +1,3 @@
+[
+ {"id":"recheck-hyperswap-webgpu","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"hyperswap_1b_256","file":"/models/hyperswap_1b_256.onnx","runs":30,"maxSeconds":10,"wantImage":true}}
+]

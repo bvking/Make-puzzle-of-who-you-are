@@ -1,0 +1,15 @@
+[
+ {"id":"hyperswap-webgpu","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"hyperswap_1b_256","file":"/models/hyperswap_1b_256.onnx","runs":20,"maxSeconds":20,"wantImage":true}},
+ {"id":"hyperswap-webgpu-jsep","isolated":false,"cfg":{"bundle":"jsep","ep":"webgpu","threads":1,"model":"hyperswap_1b_256","file":"/models/hyperswap_1b_256.onnx","runs":20,"maxSeconds":20,"wantImage":true}},
+ {"id":"hyperswap-wasm1","isolated":false,"cfg":{"bundle":"wasm","ep":"wasm","threads":1,"model":"hyperswap_1b_256","file":"/models/hyperswap_1b_256.onnx","runs":3,"maxSeconds":30,"wantImage":true}},
+ {"id":"hyperswap-wasm4-iso","isolated":true,"cfg":{"bundle":"wasm","ep":"wasm","threads":4,"model":"hyperswap_1b_256","file":"/models/hyperswap_1b_256.onnx","runs":3,"maxSeconds":30,"wantImage":true}},
+ {"id":"inswapper-webgpu","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"inswapper_128_fp16","file":"/models/inswapper_128_fp16.onnx","runs":20,"maxSeconds":20,"wantImage":true}},
+ {"id":"inswapper-wasm1","isolated":false,"cfg":{"bundle":"wasm","ep":"wasm","threads":1,"model":"inswapper_128_fp16","file":"/models/inswapper_128_fp16.onnx","runs":3,"maxSeconds":30,"wantImage":true}},
+ {"id":"ghost-webgpu","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"ghost_1_256","file":"/models/ghost_1_256.onnx","runs":20,"maxSeconds":20,"wantImage":true}},
+ {"id":"ghost-fp16-webgpu","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"ghost_1_256","file":"/models/navigateur/ghost_1_256_fp16.onnx","runs":20,"maxSeconds":20,"wantImage":true}},
+ {"id":"ghost-wasm1","isolated":false,"cfg":{"bundle":"wasm","ep":"wasm","threads":1,"model":"ghost_1_256","file":"/models/ghost_1_256.onnx","runs":3,"maxSeconds":30,"wantImage":true}},
+ {"id":"ghost-fp16-wasm1","isolated":false,"cfg":{"bundle":"wasm","ep":"wasm","threads":1,"model":"ghost_1_256","file":"/models/navigateur/ghost_1_256_fp16.onnx","runs":3,"maxSeconds":30,"wantImage":true}},
+ {"id":"arcface-fp16-webgpu","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"arcface_w600k_r50","file":"/models/navigateur/arcface_w600k_r50_fp16.onnx","runs":10,"maxSeconds":20}},
+ {"id":"arcface-fp16-wasm1","isolated":false,"cfg":{"bundle":"wasm","ep":"wasm","threads":1,"model":"arcface_w600k_r50","file":"/models/navigateur/arcface_w600k_r50_fp16.onnx","runs":5,"maxSeconds":20}},
+ {"id":"arcface-wasm4-iso","isolated":true,"cfg":{"bundle":"wasm","ep":"wasm","threads":4,"model":"arcface_w600k_r50","file":"/models/arcface_w600k_r50.onnx","runs":5,"maxSeconds":20}}
+]

@@ -1,0 +1,33 @@
+# Seconde protection : rien de lourd, de binaire ou de produit localement ne doit être versionné ici.
+# (Les sorties vont dans <dépôt>/work/, déjà ignoré par le .gitignore du dépôt.)
+__pycache__/
+*.pyc
+venv*/
+.venv/
+node_modules/
+vendor/
+work/
+profiles/
+# poids et fichiers dérivés de modèles
+*.onnx
+*.task
+*.tflite
+*.pt
+*.pth
+*.ckpt
+*.pkl
+*.safetensors
+*.npy
+*.npz
+*.bin
+*.zip
+*.tgz
+# images, vidéos et journaux produits par les essais
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.mp4
+*.mov
+*.log

@@ -1,0 +1,6 @@
+[
+ {"id":"probe-plain","isolated":false},
+ {"id":"probe-iso","isolated":true},
+ {"id":"arcface-webgpu","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"arcface_w600k_r50","file":"/models/arcface_w600k_r50.onnx","runs":10,"maxSeconds":20}},
+ {"id":"arcface-wasm1","isolated":false,"cfg":{"bundle":"wasm","ep":"wasm","threads":1,"model":"arcface_w600k_r50","file":"/models/arcface_w600k_r50.onnx","runs":5,"maxSeconds":20}}
+]

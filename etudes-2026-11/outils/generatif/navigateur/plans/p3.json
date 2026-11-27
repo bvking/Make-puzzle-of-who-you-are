@@ -1,0 +1,9 @@
+[
+ {"id":"hyperswap-webgpu-strict","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"hyperswap_1b_256","file":"/models/hyperswap_1b_256.onnx","runs":3,"maxSeconds":5,"noCpuFallback":true}},
+ {"id":"inswapper-webgpu-strict","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"inswapper_128_fp16","file":"/models/inswapper_128_fp16.onnx","runs":3,"maxSeconds":5,"noCpuFallback":true}},
+ {"id":"ghost-fp16-webgpu-strict","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"ghost_1_256","file":"/models/navigateur/ghost_1_256_fp16.onnx","runs":3,"maxSeconds":5,"noCpuFallback":true}},
+ {"id":"arcface-webgpu-strict","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"arcface_w600k_r50","file":"/models/arcface_w600k_r50.onnx","runs":3,"maxSeconds":5,"noCpuFallback":true}},
+ {"id":"lp-generator-webgpu-verbose","isolated":false,"cfg":{"manifest":"/data/manifest-edit.json","bundle":"webgpu","ep":"webgpu","threads":1,"model":"live_portrait_generator","file":"/models/edit/live_portrait_generator.onnx","runs":0,"maxSeconds":1,"logLevel":"verbose"}},
+ {"id":"lp-feature-webgpu-strict","isolated":false,"cfg":{"manifest":"/data/manifest-edit.json","bundle":"webgpu","ep":"webgpu","threads":1,"model":"live_portrait_feature_extractor","file":"/models/edit/live_portrait_feature_extractor.onnx","runs":1,"maxSeconds":5,"noCpuFallback":true}},
+ {"id":"inswapper-webgpu-verbose","isolated":false,"cfg":{"bundle":"webgpu","ep":"webgpu","threads":1,"model":"inswapper_128_fp16","file":"/models/inswapper_128_fp16.onnx","runs":0,"maxSeconds":1,"logLevel":"verbose"}}
+]

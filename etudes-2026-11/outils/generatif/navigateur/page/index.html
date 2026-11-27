@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banc ONNX navigateur</title>
+<style>
+ :root{--bg:#fff;--fg:#111;--muted:#666}
+ @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#111;--fg:#eee;--muted:#aaa}}
+ :root[data-theme="dark"]{--bg:#111;--fg:#eee;--muted:#aaa}
+ body{background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif;margin:16px}
+ pre{white-space:pre-wrap;color:var(--muted)}
+</style>
+</head>
+<body>
+<h1>Banc ONNX Runtime Web (local, 127.0.0.1)</h1>
+<p>Page pilotée par CDP : <code>window.runBench(cfg)</code>. Aucune donnée ne quitte la machine.</p>
+<form id="manual" hidden>
+ <label>Modèle <select name="model"><option value="hyperswap_1b_256|/models/hyperswap_1b_256.onnx">hyperswap_1b_256 (403 Mo)</option><option value="ghost_1_256|/models/navigateur/ghost_1_256_fp16.onnx">ghost_1_256 fp16 (258 Mo)</option><option value="inswapper_128_fp16|/models/inswapper_128_fp16.onnx">inswapper_128_fp16 (278 Mo)</option><option value="arcface_w600k_r50|/models/navigateur/arcface_w600k_r50_fp16.onnx">arcface fp16 (87 Mo)</option></select></label>
+ <label>Moteur <select name="be"><option value="webgpu|webgpu">WebGPU</option><option value="wasm|wasm">WASM</option></select></label>
+ <button>Lancer</button>
+</form>
+<pre id="log"></pre>
+<canvas id="cv" width="256" height="256"></canvas>
+<script type="module" src="./bench.mjs"></script>
+</body>
+</html>

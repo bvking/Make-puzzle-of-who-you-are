@@ -1,0 +1,10 @@
+# Environnement Python des études génératives (Python 3.12.10, macOS arm64, novembre 2026).
+# Versions exactes de l'environnement d'étude ; des versions voisines devraient convenir, sans garantie.
+# Installation : voir README.md (venv dédié, puis « pip install -r requirements.txt »).
+onnxruntime==1.32.0           # CPU ; sous macOS il inclut le fournisseur CoreML
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+pillow==13.0.0
+onnx==1.23.2                  # lecture de graphes (emap inswapper, logits FairFace) et conversions fp16
+mediapipe==1.2.3              # repères 478 points + blendshapes (Mode 2, visage opposé) ; installe aussi
+                              # opencv-contrib-python, matplotlib, absl-py, flatbuffers, sounddevice
