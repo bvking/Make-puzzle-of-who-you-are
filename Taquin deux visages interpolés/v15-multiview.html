@@ -233,7 +233,7 @@ import {cheekTransitions} from './cheek-transition.mjs';
 import {createFullFaceMorph,assessSampledMorphPath} from './full-face-morph.mjs';
 import {createOpeningVisibility,openingMaskAlpha} from './opening-visibility.mjs';
 import {createScanArchive,readScanArchive} from './scan-archive.mjs';
-import {createPortraitMatte,compositePortraitOnWhite} from './portrait-matte.mjs';
+import {createPortraitMatte,compositePortraitOnWhite,extendPortraitColors,matteSignedDistance,encodeSignedDistance,SILHOUETTE_DISTANCE_RANGE} from './portrait-matte.mjs';
 import {createFaceSurface3D} from './face-surface3d.mjs';
 import {createSurface3DRenderer} from './face-surface3d-renderer.mjs';
 const MEDIAPIPE_MODULE="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/vision_bundle.mjs";
@@ -241,6 +241,14 @@ const MEDIAPIPE_WASM="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.
 const FACE_MODEL="https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
 const PORTRAIT_MODEL="https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite";
 const SIZE=768,ANALYSIS_SIZE=512,PREVIEW_SIZE=384,GRID=4,$=id=>document.getElementById(id),stages=['captureStage','alignStage','gameStage'];
+// Head and silhouette (C1). One switch per behaviour, so each can be merged or disabled alone.
+const FIX_MATTE_ALPHA_SOURCES=true; // keep the matte: colours continued past it + signed distance of its silhouette
+const FIX_SDF_SILHOUETTE=true;      // Morphing complet: interpolated silhouettes, composite on white last
+const FIX_HEAD_RING_SECTORS=true;   // Morphing complet: relax the detected head ring sector by sector, not globally
+const FIX_HEAD_RING_DENSE=true;     // head ring: one extra ray between face-oval landmarks (72 instead of 36)
+// FIX_SURFACE3D_HYBRID_HEAD (OPT-IN, product decision pending) is declared beside renderSurface3DMorph.
+// Colours: plain (1-t)/t mix of both continued colours. Gating each head's weight
+// by its own silhouette showed the other head's dark hair as a rim along the jaw.
 const FALLBACK_FACE_OVAL=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
 const REGION_IDS={
  eyes:[[33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246],[362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398]],
@@ -401,8 +409,14 @@ function detect(c){
  const result=detectDetailed(c);return result?.faceLandmarks?.length===1?result.faceLandmarks[0]:null
 }
 function headRingBasis(points){
- const oval=state.faceOval.map(id=>points[id]).filter(Boolean);if(oval.length!==state.faceOval.length)return null;const center=oval.reduce((sum,point)=>({x:sum.x+point.x/oval.length,y:sum.y+point.y/oval.length}),{x:0,y:0}),mean=ids=>ids.reduce((sum,id)=>({x:sum.x+points[id].x/ids.length,y:sum.y+points[id].y/ids.length}),{x:0,y:0}),eyes=[mean([33,133]),mean([362,263])].sort((a,b)=>a.x-b.x),length=Math.max(1,pointDistance(eyes[0],eyes[1])),horizontal={x:(eyes[1].x-eyes[0].x)/length,y:(eyes[1].y-eyes[0].y)/length};let down={x:-horizontal.y,y:horizontal.x};const chin=points[152];if((chin.x-(eyes[0].x+eyes[1].x)/2)*down.x+(chin.y-(eyes[0].y+eyes[1].y)/2)*down.y<0)down={x:-down.x,y:-down.y};return{oval,center,horizontal,down}
+ const landmarks=state.faceOval.map(id=>points[id]).filter(Boolean);if(landmarks.length!==state.faceOval.length)return null;const center=landmarks.reduce((sum,point)=>({x:sum.x+point.x/landmarks.length,y:sum.y+point.y/landmarks.length}),{x:0,y:0}),oval=headRingRays(landmarks),mean=ids=>ids.reduce((sum,id)=>({x:sum.x+points[id].x/ids.length,y:sum.y+points[id].y/ids.length}),{x:0,y:0}),eyes=[mean([33,133]),mean([362,263])].sort((a,b)=>a.x-b.x),length=Math.max(1,pointDistance(eyes[0],eyes[1])),horizontal={x:(eyes[1].x-eyes[0].x)/length,y:(eyes[1].y-eyes[0].y)/length};let down={x:-horizontal.y,y:horizontal.x};const chin=points[152];if((chin.x-(eyes[0].x+eyes[1].x)/2)*down.x+(chin.y-(eyes[0].y+eyes[1].y)/2)*down.y<0)down={x:-down.x,y:-down.y};return{oval,center,horizontal,down}
 }
+// FIX_HEAD_RING_DENSE: the ring keeps every face-oval landmark and adds the midpoint
+// of each oval edge, so the hair/ear contour is followed by twice as many rays.
+function headRingRays(oval){return FIX_HEAD_RING_DENSE?oval.flatMap((point,index)=>[point,lerpPoint(point,oval[(index+1)%oval.length],.5)]):oval}
+function headRingCount(){return state.faceOval.length*(FIX_HEAD_RING_DENSE?2:1)}
+// Face band between the oval landmarks and a ring with two rays per oval edge.
+function connectOvalToDenseRing(oval,ring){const triangles=[];for(let index=0;index<oval.length;index++){const next=(index+1)%oval.length,r0=ring[2*index],r1=ring[2*index+1],r2=ring[(2*index+2)%ring.length];triangles.push([oval[index],oval[next],r1],[oval[index],r1,r0],[oval[next],r2,r1])}return triangles}
 function headScaleProfile(direction,basis){
  const horizontalness=Math.abs(direction.x*basis.horizontal.x+direction.y*basis.horizontal.y),signedDown=direction.x*basis.down.x+direction.y*basis.down.y,upness=Math.max(0,-signedDown),downness=Math.max(0,signedDown),maximum=clamp(1.18+.62*Math.pow(upness,1.45)+.13*Math.pow(horizontalness,1.7)-.13*Math.pow(downness,1.4),1.012,1.82),fallback=clamp(1.08+.5*upness+.12*horizontalness-.08*downness,1.012,maximum);return{fallback,maximum}
 }
@@ -454,7 +468,15 @@ async function prepareWhitePortrait(photo,landmarks){
   source=photo.getContext('2d').getImageData(0,0,SIZE,SIZE),output=ctx.createImageData(SIZE,SIZE);
  output.data.set(compositePortraitOnWhite(source.data,matte));ctx.putImageData(output,0,0);
  const headRing=headRingFromMaskSampler(points,SIZE,SIZE,(x,y)=>bilinearMaskValue(matte.alpha,SIZE,SIZE,x,y)>=128);
- return {...matte,photo:prepared,headRing};
+ return {...matte,photo:prepared,headRing,silhouette:FIX_MATTE_ALPHA_SOURCES?portraitSilhouette(source.data,matte):null};
+}
+// FIX_MATTE_ALPHA_SOURCES: the white portrait above stays the exact endpoint.
+// Renderers also get the original colours continued past the matte (opaque,
+// so no browser premultiplication) and the signed distance of its silhouette.
+function portraitSilhouette(rgba,matte){
+ const color=makeCanvas(SIZE),ctx=color.getContext('2d'),image=ctx.createImageData(SIZE,SIZE);image.data.set(extendPortraitColors(rgba,matte));ctx.putImageData(image,0,0);
+ const distance=matteSignedDistance(matte);
+ return{color,distance,encoded:encodeSignedDistance(distance,SILHOUETTE_DISTANCE_RANGE),range:SILHOUETTE_DISTANCE_RANGE,feather:matte.featherPx/2}
 }
 async function extractHeadRing(photo,landmarks){return(await prepareWhitePortrait(photo,landmarks)).headRing}
 function syncPortraitMatteUI(){
@@ -762,14 +784,15 @@ function frameBoundaryRing(count){
 }
 function connectRings(inner,outer){const triangles=[];for(let index=0;index<inner.length;index++){const next=(index+1)%inner.length;triangles.push([inner[index],inner[next],outer[index]],[outer[index],inner[next],outer[next]])}return triangles}
 function extendToFullFrame(points,detectedHeadRing){
- const ovalIds=state.faceOval.slice();if(ovalIds.length<30||!ovalIds.every(id=>points[id]))return null;const edge=frameBoundaryRing(ovalIds.length),fallback=fallbackHeadRing(points),inner=detectedHeadRing?.length===ovalIds.length?detectedHeadRing:fallback;if(!inner)return null;const outer=inner.map((point,index)=>lerpPoint(point,edge[index],.55)),offset=points.length,innerIds=ovalIds.map((_,index)=>offset+index),outerIds=ovalIds.map((_,index)=>offset+ovalIds.length+index),edgeIds=ovalIds.map((_,index)=>offset+ovalIds.length*2+index),triangles=[...connectRings(ovalIds,innerIds),...connectRings(innerIds,outerIds),...connectRings(outerIds,edgeIds)];return{points:points.concat(inner,outer,edge),triangles}
+ const ovalIds=state.faceOval.slice();if(ovalIds.length<30||!ovalIds.every(id=>points[id]))return null;const count=headRingCount(),edge=frameBoundaryRing(count),fallback=fallbackHeadRing(points),inner=detectedHeadRing?.length===count?detectedHeadRing:fallback;if(!inner)return null;const outer=inner.map((point,index)=>lerpPoint(point,edge[index],.55)),offset=points.length,ringIds=ring=>Array.from({length:count},(_,index)=>offset+count*ring+index),innerIds=ringIds(0),outerIds=ringIds(1),edgeIds=ringIds(2),triangles=[...(count===ovalIds.length?connectRings(ovalIds,innerIds):connectOvalToDenseRing(ovalIds,innerIds)),...connectRings(innerIds,outerIds),...connectRings(outerIds,edgeIds)];return{points:points.concat(inner,outer,edge),triangles}
 }
 function fullFrameGeometry(geometry){
  const fallback1=fallbackHeadRing(geometry.raw1),fallback2=fallbackHeadRing(geometry.raw2);if(!fallback1||!fallback2)return null;
  const desired1=geometry.head1?.length===fallback1.length?geometry.head1:fallback1,desired2=geometry.head2?.length===fallback2.length?geometry.head2:fallback2,
-  mixRing=(fallback,detected,amount)=>fallback.map((point,index)=>lerpPoint(point,detected[index],amount)),
+  mixRing=(fallback,detected,amount)=>fallback.map((point,index)=>lerpPoint(point,detected[index],Array.isArray(amount)?amount[index]:amount)),
   normalized=!!geometry.interpolateContext,version=normalized?state.photoVersion+'|'+state.morphTopologyVersion:state.photoVersion;
  let selection=normalized?state.fullHeadTopology:state.headTopology;if(selection?.version!==version)selection=null;
+ if(!selection&&normalized&&FIX_HEAD_RING_SECTORS){selection=sectorHeadSelection(geometry,fallback1,fallback2,desired1,desired2,mixRing,version);if(selection)state.fullHeadTopology=selection}
  if(!selection){
   for(const amount of [1,.75,.5,.25,0]){
    const head1=mixRing(fallback1,desired1,amount),head2=mixRing(fallback2,desired2,amount),first=extendToFullFrame(geometry.raw1,head1),second=extendToFullFrame(geometry.raw2,head2);if(!first||!second)continue;
@@ -787,7 +810,46 @@ function fullFrameGeometry(geometry){
   first=extendToFullFrame(geometry.raw1,head1),second=extendToFullFrame(geometry.raw2,head2),target=extendToFullFrame(geometry.target,headTarget);
  if(!first||!second||!target)return null;
  return{raw1:first.points,raw2:second.points,target:target.points,triangles:first.triangles.concat(morphTrianglesForGeometry(geometry)),t:geometry.t,
-  contextTriangles:first.triangles,contextMetrics:selection.metrics,headDetectionStrength:selection.amount};
+  contextTriangles:first.triangles,contextMetrics:selection.metrics,headDetectionStrength:Array.isArray(selection.amount)?selection.amount.reduce((sum,value)=>sum+value,0)/selection.amount.length:selection.amount};
+}
+// FIX_HEAD_RING_SECTORS: every sector starts on the detected ring; only the sectors
+// whose context triangles fold or collapse along the sampled path step toward the
+// generic ring (neighbours stay within one step). Outside the face band, a tiny fold
+// is tolerated where both portraits are white: it cannot move a visible pixel.
+const HEAD_RING_STEPS=[1,.75,.5,.25,0],HEAD_RING_TOLERATED_FOLD=.002;
+function sectorHeadSelection(geometry,fallback1,fallback2,desired1,desired2,mixRing,version){
+ const count=fallback1.length,level=new Array(count).fill(0),mattes=state.portraitMattes||[];
+ for(let round=0;round<count*HEAD_RING_STEPS.length;round++){
+  const amount=level.map(index=>HEAD_RING_STEPS[index]),head1=mixRing(fallback1,desired1,amount),head2=mixRing(fallback2,desired2,amount),
+   first=extendToFullFrame(geometry.raw1,head1),second=extendToFullFrame(geometry.raw2,head2);if(!first||!second)return null;
+  const metrics=assessMorphTopology(first.points,second.points,first.triangles,'silhouette détectée par secteur'),
+   path=assessSampledMorphPath(first.points,second.points,first.triangles,t=>{const face=geometry.sampleFace(t),head=geometry.interpolateContext(head1,head2,t);return face&&head?extendToFullFrame(face,head)?.points:null},{details:true});
+  if(path.valid===false)return null;
+  const offset=geometry.raw1.length,sectors=ids=>ids.filter(id=>id>=offset).map(id=>(id-offset)%count),
+   whiteInBoth=ids=>[first,second].every((mesh,k)=>ringTriangleWhite(mattes[k],ids.map(id=>mesh.points[id]))),
+   tolerated=path.failed.filter(fold=>first.triangles[fold.index].every(id=>id>=offset)&&whiteInBoth(first.triangles[fold.index])),
+   toleratedWeight=tolerated.reduce((sum,fold)=>sum+fold.weight,0),
+   blocking=toleratedWeight<=HEAD_RING_TOLERATED_FOLD?path.failed.filter(fold=>!tolerated.includes(fold)):path.failed;
+  if(!blocking.length&&metrics.p99Stretch<=12)return{version,amount,metrics,path,toleratedFold:toleratedWeight,sectors:true};
+  // Folds first; otherwise the sectors of the over-stretched context triangles (p99 above 12), else all of them.
+  const stretched=blocking.length?[]:first.triangles.filter(ids=>triangleStretch(ids.map(id=>first.points[id]),ids.map(id=>second.points[id])).stretch>12),
+   touched=new Set(blocking.length?blocking.flatMap(fold=>sectors(first.triangles[fold.index])):stretched.length?stretched.flatMap(sectors):level.map((_,index)=>index));
+  let changed=false;for(const index of touched)if(level[index]<HEAD_RING_STEPS.length-1){level[index]++;changed=true}
+  if(!changed)return null;
+  for(let pass=0;pass<count;pass++)for(let index=0;index<count;index++)level[index]=Math.max(level[index],level[(index+1)%count]-1,level[(index+count-1)%count]-1);
+ }
+ return null;
+}
+// Coarse raster of a source-space triangle on the matte: true when no head pixel lies under it.
+function ringTriangleWhite(matte,points){
+ if(!matte?.alpha||points.some(point=>!point||!Number.isFinite(point.x)||!Number.isFinite(point.y)))return false;
+ const [a,b,c]=points,det=(b.x-a.x)*(c.y-a.y)-(c.x-a.x)*(b.y-a.y);if(Math.abs(det)<1e-9)return [a,b,c].every(p=>bilinearMaskValue(matte.alpha,SIZE,SIZE,p.x,p.y)===0);
+ const minX=Math.max(0,Math.floor(Math.min(a.x,b.x,c.x))),maxX=Math.min(SIZE-1,Math.ceil(Math.max(a.x,b.x,c.x))),minY=Math.max(0,Math.floor(Math.min(a.y,b.y,c.y))),maxY=Math.min(SIZE-1,Math.ceil(Math.max(a.y,b.y,c.y)));
+ for(let y=minY;y<=maxY;y+=2)for(let x=minX;x<=maxX;x+=2){
+  const l1=((x-a.x)*(c.y-a.y)-(c.x-a.x)*(y-a.y))/det,l2=((b.x-a.x)*(y-a.y)-(x-a.x)*(b.y-a.y))/det;
+  if(l1>=-.01&&l2>=-.01&&l1+l2<=1.01&&matte.alpha[y*SIZE+x])return false;
+ }
+ return true;
 }
 function updateModeAvailability(){
  const available=canMeshMorph();if(state.pair.fullOnly&&!['full','surface3d'].includes(state.mode))state.mode='full';
@@ -1007,18 +1069,29 @@ function renderFullMorph(canvas,v,sourceOverrides=null){
  if(v.a>=1)return renderPortraitEndpoint(canvas,1,sources[1]);
  const geometry=fullMorphGeometry(v);
  if(!geometry)return{fallback:true,message:'Morphing complet indisponible : géométrie commune ou contour non validé.'};
+ // FIX_SDF_SILHOUETTE applies to the real prepared pair only; diagnostic overrides keep their opaque sources.
+ const silhouette=sourceOverrides?null:silhouetteSources(),drawn=silhouette?{...geometry,silhouette,sourceKey:'silhouette|'+geometry.sourceKey}:geometry,textures=silhouette?silhouette.colors:sources;
  let renderer='canvas';
  try{
-  const image=renderWebGLFace(canvas.width,sourceOverrides?{...geometry,sourceKey:null}:geometry,sources);
+  const image=renderWebGLFace(canvas.width,sourceOverrides?{...geometry,sourceKey:null}:drawn,textures);
   if(image){ctx.drawImage(image,0,0);renderer='webgl'}
-  else{const result=renderCanvasMorph(canvas,v,geometry,sources);if(result.fallback)return result}
+  else{const result=renderCanvasMorph(canvas,v,drawn,textures);if(result.fallback)return result}
  }catch(error){
   console.warn('Morphing complet : repli Canvas 2D',error);
-  const result=renderCanvasMorph(canvas,v,geometry,sources);if(result.fallback)return result;
+  const result=renderCanvasMorph(canvas,v,drawn,textures);if(result.fallback)return result;
  }
  return{fallback:false,renderer,message:'Morphing complet · visage A → B · '+Math.round(v.a*100)+' % · '+
-  'taille et inclinaison progressives · intérieur des yeux et de la bouche adapté · qualité visuelle à vérifier'};
+  'taille et inclinaison progressives · intérieur des yeux et de la bouche adapté · '+(silhouette?'silhouettes interpolées · ':'')+'qualité visuelle à vérifier'};
 }
+// Both heads keep their matte until the final white composite. Null without
+// complete data for both portraits (older state, failed preparation).
+function silhouetteSources(){
+ const data=(state.portraitMattes||[]).slice(0,2).map(matte=>matte?.silhouette);
+ if(data.length!==2||data.some(item=>!item?.color||!item.encoded||!item.distance)||!FIX_SDF_SILHOUETTE)return null;
+ return{key:'silhouette|'+state.photoVersion,colors:data.map(item=>item.color),distances:data.map(item=>({bytes:item.encoded,width:SIZE,height:SIZE})),
+  fields:data.map(item=>item.distance),range:data[0].range,feathers:data.map(item=>item.feather)};
+}
+function silhouetteFeather(silhouette,t){return silhouette.feathers[0]+(silhouette.feathers[1]-silhouette.feathers[0])*t}
 // This is an open estimated 3D surface, not a metric head scan. Geometry
 // and depth are morphed before rasterization; a real depth buffer resolves occlusion.
 function surface3DModel(){
@@ -1042,14 +1115,42 @@ function surface3DGeometry(v,{yaw=state.surfaceYaw,pitch=state.surfacePitch}={})
  const model=surface3DModel();if(!model)return null;
  return model.sample(v.a,{yaw,pitch});
 }
-function renderSurface3DMorph(canvas,v,sourceOverrides=null,{material=state.surfaceMaterial,yaw=state.surfaceYaw,pitch=state.surfacePitch}={}){
+// FIX_SURFACE3D_HYBRID_HEAD (OPT-IN): the head comes from renderFullMorph at the same t
+// (prepared portraits morphed in 2D, never the original photos); inside the projected
+// face oval, inset and feathered over a few pixels, the Surface 3D render replaces it.
+const FIX_SURFACE3D_HYBRID_HEAD=false; // OPT-IN prototype: off unless a caller passes {hybridHead:true}
+const HYBRID_FACE_INSET=4,HYBRID_FACE_FEATHER=8; // pixels at 512, scaled with the canvas
+function hybridHeadComposite(canvas,v,image,geometry){
+ const size=canvas.width,head=getBuffer('surface3d-hybrid-head',size),info=renderFullMorph(head,v);if(!info||info.fallback)return false;
+ const polygon=state.faceOval.map(id=>geometry.points[id]).map(p=>p&&{x:p.x*size,y:p.y*size});if(polygon.some(p=>!p||!Number.isFinite(p.x)||!Number.isFinite(p.y)))return false;
+ const face=getBuffer('surface3d-hybrid-face',size),fctx=face.getContext('2d');fctx.setTransform(1,0,0,1,0,0);fctx.drawImage(image,0,0,size,size);
+ const pixels=head.getContext('2d').getImageData(0,0,size,size),facePixels=fctx.getImageData(0,0,size,size).data,inset=HYBRID_FACE_INSET*size/512,feather=HYBRID_FACE_FEATHER*size/512;
+ const minX=Math.max(0,Math.floor(Math.min(...polygon.map(p=>p.x)))),maxX=Math.min(size-1,Math.ceil(Math.max(...polygon.map(p=>p.x)))),minY=Math.max(0,Math.floor(Math.min(...polygon.map(p=>p.y)))),maxY=Math.min(size-1,Math.ceil(Math.max(...polygon.map(p=>p.y))));
+ for(let y=minY;y<=maxY;y++)for(let x=minX;x<=maxX;x++){
+  const px=x+.5,py=y+.5;let inside=false,distance=Infinity;
+  for(let i=0,j=polygon.length-1;i<polygon.length;j=i++){
+   const a=polygon[j],b=polygon[i],dx=b.x-a.x,dy=b.y-a.y,u=clamp(((px-a.x)*dx+(py-a.y)*dy)/Math.max(1e-9,dx*dx+dy*dy),0,1);
+   distance=Math.min(distance,Math.hypot(px-a.x-u*dx,py-a.y-u*dy));
+   if((a.y>py)!==(b.y>py)&&px<a.x+(py-a.y)*dx/(b.y-a.y))inside=!inside;
+  }
+  if(!inside)continue;
+  const s=clamp((distance-inset)/feather,0,1),w=s*s*(3-2*s),i=(y*size+x)*4;if(!w)continue;
+  for(let c=0;c<3;c++)pixels.data[i+c]+=(facePixels[i+c]-pixels.data[i+c])*w;
+ }
+ const ctx=canvas.getContext('2d');ctx.putImageData(pixels,0,0);return true
+}
+function renderSurface3DMorph(canvas,v,sourceOverrides=null,{material=state.surfaceMaterial,yaw=state.surfaceYaw,pitch=state.surfacePitch,hybridHead=FIX_SURFACE3D_HYBRID_HEAD}={}){
  const ctx=canvas.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+ // The hybrid is frontal only: the 2D head cannot turn with the 3D face. Its endpoints are the prepared portraits.
+ const hybrid=hybridHead&&material==='texture'&&!sourceOverrides&&!yaw&&!pitch;
+ if(hybrid&&(v.a<=0||v.a>=1))return{...renderPortraitEndpoint(canvas,v.a<=0?0:1),surface3d:true,hybrid:true};
  try{
   const geometry=surface3DGeometry(v,{yaw,pitch});if(!geometry)throw new Error(state.surface3DCache?.warning||'Surface 3D non disponible pour cette paire.');
   const target=geometry.points.map(p=>({x:p.x*SIZE,y:p.y*SIZE}));
   const mix=material==='texture'?openingMixMap({t:v.a,sourceKey:'surface3d',openingVisibility:state.fullMorphCache.visibility?.sample(v.a,target)},canvas.width):null;
   if(!state.surface3DRenderer)state.surface3DRenderer=createSurface3DRenderer({onContextChange:()=>scheduleRender()});
   const image=state.surface3DRenderer.render({geometry,sources:sourceOverrides||state.photos,size:canvas.width,material,textureVersion:sourceOverrides?null:state.photoVersion,mixMap:mix?{canvas:mix.canvas,key:mix.key}:null});
+  if(hybrid&&hybridHeadComposite(canvas,v,image,geometry))return{fallback:false,renderer:'webgl',surface3d:true,hybrid:true,message:`Prototype opt-in · Surface 3D dans la tête du Morphing complet · ${Math.round(v.a*100)} % · cheveux, oreilles et contour morphés en 2D (portraits préparés, pas les photos d’origine) · vue de face seulement`};
   ctx.drawImage(image,0,0,canvas.width,canvas.height);
   return{fallback:false,renderer:'webgl',surface3d:true,message:`Surface 3D estimée · ${Math.round(v.a*100)} % · ${material==='clay'?'argile éclairée':'photos projetées'} · relief et expression interpolés · profondeur approximative`};
  }catch(error){return{fallback:true,renderer:'unavailable',surface3d:true,message:'Surface 3D indisponible : '+(error.message||error)}}
@@ -1124,6 +1225,36 @@ function blendMorphPixels(first,second,amount,output,weights=null){
  }
  return output
 }
+// FIX_SDF_SILHOUETTE, Canvas 2D path: the WebGL formula on the CPU. Signed
+// distances are rasterized per pixel because an 8-bit canvas warp cannot carry
+// them; bilinear sampling at texel centres matches the shader's texture2D.
+function warpDistanceFields(size,silhouette,geometry){
+ const q=size/SIZE,[fieldA,fieldB]=silhouette.fields,outA=new Float32Array(size*size).fill(silhouette.range),outB=new Float32Array(size*size).fill(silhouette.range),finitePoint=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
+ const sample=(field,x,y)=>{const px=clamp(x-.5,0,SIZE-1),py=clamp(y-.5,0,SIZE-1),x0=Math.floor(px),y0=Math.floor(py),x1=Math.min(SIZE-1,x0+1),y1=Math.min(SIZE-1,y0+1),fx=px-x0,fy=py-y0;return(1-fy)*((1-fx)*field[y0*SIZE+x0]+fx*field[y0*SIZE+x1])+fy*((1-fx)*field[y1*SIZE+x0]+fx*field[y1*SIZE+x1])};
+ for(const ids of geometry.triangles){
+  const t=ids.map(i=>geometry.target[i]),a=ids.map(i=>geometry.raw1[i]),b=ids.map(i=>geometry.raw2[i]);if(![...t,...a,...b].every(finitePoint))continue;
+  const x0=t[0].x*q,y0=t[0].y*q,x1=t[1].x*q,y1=t[1].y*q,x2=t[2].x*q,y2=t[2].y*q,det=(x1-x0)*(y2-y0)-(x2-x0)*(y1-y0);if(Math.abs(det)<1e-9)continue;
+  const minX=Math.max(0,Math.floor(Math.min(x0,x1,x2))),maxX=Math.min(size-1,Math.ceil(Math.max(x0,x1,x2))),minY=Math.max(0,Math.floor(Math.min(y0,y1,y2))),maxY=Math.min(size-1,Math.ceil(Math.max(y0,y1,y2)));
+  for(let y=minY;y<=maxY;y++)for(let x=minX;x<=maxX;x++){
+   const px=x+.5,py=y+.5,l1=((px-x0)*(y2-y0)-(x2-x0)*(py-y0))/det,l2=((x1-x0)*(py-y0)-(px-x0)*(y1-y0))/det,l0=1-l1-l2;
+   if(l0<-1e-6||l1<-1e-6||l2<-1e-6)continue;
+   const p=y*size+x;
+   outA[p]=sample(fieldA,l0*a[0].x+l1*a[1].x+l2*a[2].x,l0*a[0].y+l1*a[1].y+l2*a[2].y);
+   outB[p]=sample(fieldB,l0*b[0].x+l1*b[1].x+l2*b[2].x,l0*b[0].y+l1*b[1].y+l2*b[2].y);
+  }
+ }
+ return[outA,outB]
+}
+function blendSilhouettePixels(first,second,geometry,size,weights=null){
+ const silhouette=geometry.silhouette,[fieldA,fieldB]=warpDistanceFields(size,silhouette,geometry),shape=geometry.t,feather=silhouetteFeather(silhouette,shape),globalMix=clamp(geometry.textureMix??geometry.t,0,1);
+ for(let p=0,i=0;p<fieldA.length;p++,i+=4){
+  // Same colour weights as blendMorphPixels (warp alpha only matters on Canvas triangle seams), then coverage over white.
+  const t=weights?weights[p]:globalMix,a=first[i+3]/255*(1-t),b=second[i+3]/255*t,alpha=a+b,u=clamp((feather-(fieldA[p]+(fieldB[p]-fieldA[p])*shape))/(2*feather),0,1),coverage=alpha>0?u*u*(3-2*u):0;
+  for(let channel=0;channel<3;channel++)first[i+channel]=255+((alpha>0?MORPH_SRGB[Math.round((MORPH_LINEAR[first[i+channel]]*a+MORPH_LINEAR[second[i+channel]]*b)/alpha*4096)]:255)-255)*coverage;
+  first[i+3]=255;
+ }
+ return first
+}
 function morphTopologyMatches(indices,triangles){
  if(!indices||indices.length!==triangles.length*3)return false;
  for(let i=0;i<triangles.length;i++)for(let j=0;j<3;j++)if(indices[i*3+j]!==triangles[i][j])return false;
@@ -1132,7 +1263,7 @@ function morphTopologyMatches(indices,triangles){
 function renderCanvasMorph(canvas,v,providedGeometry=null,sourceOverrides=null){
  if(!providedGeometry){if(v.a<=.0001)return renderPortraitEndpoint(canvas,0,sourceOverrides?.[0]);if(v.a>=.9999)return renderPortraitEndpoint(canvas,1,sourceOverrides?.[1])}const faceGeometry=providedGeometry||meshGeometry(v),geometry=providedGeometry?.contextTriangles?providedGeometry:faceGeometry&&fullFrameGeometry(faceGeometry);if(!geometry)return renderAlphaFallback(canvas,v);const size=canvas.width;
  const sources=sourceOverrides||[state.photos[0],morphPhoto(1)],triangles=geometry.triangles,warpA=warpImage('warpA',size,sources[0],geometry.raw1,geometry.target,triangles),warpB=warpImage('warpB',size,sources[1],geometry.raw2,geometry.target,triangles);
- const mixed=getBuffer('mixedFace',size),mctx=mixed.getContext('2d'),pixelsA=warpA.getContext('2d').getImageData(0,0,size,size),pixelsB=warpB.getContext('2d').getImageData(0,0,size,size);blendMorphPixels(pixelsA.data,pixelsB.data,geometry.textureMix??geometry.t,pixelsA.data,openingMixMap(geometry,size)?.weights);mctx.putImageData(pixelsA,0,0);
+ const mixed=getBuffer('mixedFace',size),mctx=mixed.getContext('2d'),pixelsA=warpA.getContext('2d').getImageData(0,0,size,size),pixelsB=warpB.getContext('2d').getImageData(0,0,size,size);if(geometry.silhouette)blendSilhouettePixels(pixelsA.data,pixelsB.data,geometry,size,openingMixMap(geometry,size)?.weights);else blendMorphPixels(pixelsA.data,pixelsB.data,geometry.textureMix??geometry.t,pixelsA.data,openingMixMap(geometry,size)?.weights);mctx.putImageData(pixelsA,0,0);
  const ctx=canvas.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';ctx.clearRect(0,0,size,size);ctx.fillStyle='#fff';ctx.fillRect(0,0,size,size);ctx.drawImage(mixed,0,0);
  return{fallback:false,renderer:'canvas',message:`Morphing du portrait complet Canvas 2D · ${lightingStatus()} · ${triangles.length} triangles.`}
 }
@@ -1147,24 +1278,28 @@ function assertWebGL(gl,label){
 function createWebGLResources(renderer){
  const {gl}=renderer;while(gl.getError()!==gl.NO_ERROR){}
  const vertex=compileShader(gl,gl.VERTEX_SHADER,'attribute vec2 aPosition;attribute vec2 aUv1;attribute vec2 aUv2;uniform vec2 uResolution;varying vec2 vUv1;varying vec2 vUv2;varying vec2 vTargetUv;void main(){vTargetUv=aPosition/uResolution;vec2 clip=vTargetUv*2.0-1.0;gl_Position=vec4(clip.x,-clip.y,0.0,1.0);vUv1=aUv1;vUv2=aUv2;}');
- const fragment=compileShader(gl,gl.FRAGMENT_SHADER,'#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nuniform sampler2D uTexture1;uniform sampler2D uTexture2;uniform float uMix;uniform float uOpeningMix;uniform sampler2D uTextureMix;varying vec2 vUv1;varying vec2 vUv2;varying vec2 vTargetUv;vec3 toLinear(vec3 c){vec3 low=c/12.92;vec3 high=pow((c+0.055)/1.055,vec3(2.4));return mix(low,high,step(vec3(0.04045),c));}vec3 toSrgb(vec3 c){c=clamp(c,vec3(0.0),vec3(1.0));vec3 low=c*12.92;vec3 high=1.055*pow(c,vec3(1.0/2.4))-0.055;return mix(low,high,step(vec3(0.0031308),c));}void main(){vec4 a=texture2D(uTexture1,vUv1);vec4 b=texture2D(uTexture2,vUv2);float amount=uMix;if(uOpeningMix>0.5){vec2 encoded=texture2D(uTextureMix,vTargetUv).rg;amount=dot(encoded,vec2(256.0/257.0,1.0/257.0));}float weightA=a.a*(1.0-amount);float weightB=b.a*amount;float alpha=weightA+weightB;vec3 linearColor=alpha>0.0?(toLinear(a.rgb)*weightA+toLinear(b.rgb)*weightB)/alpha:vec3(0.0);gl_FragColor=vec4(toSrgb(linearColor),alpha);}');
+ const fragment=compileShader(gl,gl.FRAGMENT_SHADER,'#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nuniform sampler2D uTexture1;uniform sampler2D uTexture2;uniform float uMix;uniform float uOpeningMix;uniform sampler2D uTextureMix;uniform sampler2D uDistance1;uniform sampler2D uDistance2;uniform float uSilhouette;uniform float uShapeMix;uniform float uDistanceRange;uniform float uFeather;varying vec2 vUv1;varying vec2 vUv2;varying vec2 vTargetUv;vec3 toLinear(vec3 c){vec3 low=c/12.92;vec3 high=pow((c+0.055)/1.055,vec3(2.4));return mix(low,high,step(vec3(0.04045),c));}vec3 toSrgb(vec3 c){c=clamp(c,vec3(0.0),vec3(1.0));vec3 low=c*12.92;vec3 high=1.055*pow(c,vec3(1.0/2.4))-0.055;return mix(low,high,step(vec3(0.0031308),c));}float signedDistance(sampler2D field,vec2 uv){vec2 encoded=texture2D(field,uv).rg;return (dot(encoded,vec2(65280.0/65535.0,255.0/65535.0))*2.0-1.0)*uDistanceRange;}void main(){vec4 a=texture2D(uTexture1,vUv1);vec4 b=texture2D(uTexture2,vUv2);float amount=uMix;if(uOpeningMix>0.5){vec2 encoded=texture2D(uTextureMix,vTargetUv).rg;amount=dot(encoded,vec2(256.0/257.0,1.0/257.0));}float weightA=a.a*(1.0-amount);float weightB=b.a*amount;float coverage=1.0;if(uSilhouette>0.5)coverage=smoothstep(-uFeather,uFeather,-mix(signedDistance(uDistance1,vUv1),signedDistance(uDistance2,vUv2),uShapeMix));float alpha=weightA+weightB;vec3 linearColor=alpha>0.0?(toLinear(a.rgb)*weightA+toLinear(b.rgb)*weightB)/alpha:vec3(0.0);gl_FragColor=uSilhouette>0.5?vec4(mix(vec3(1.0),toSrgb(linearColor),coverage),1.0):vec4(toSrgb(linearColor),alpha);}');
  const program=gl.createProgram();if(!program)throw new Error('Création du programme WebGL impossible');gl.attachShader(program,vertex);gl.attachShader(program,fragment);gl.linkProgram(program);
  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program)||'Erreur programme WebGL');gl.deleteShader(vertex);gl.deleteShader(fragment);
- Object.assign(renderer,{program,position:gl.createBuffer(),uv1:gl.createBuffer(),uv2:gl.createBuffer(),index:gl.createBuffer(),tex1:gl.createTexture(),tex2:gl.createTexture(),texMix:gl.createTexture(),textureVersion:-1,mixVersion:null});
- if(!renderer.position||!renderer.uv1||!renderer.uv2||!renderer.index||!renderer.tex1||!renderer.tex2||!renderer.texMix)throw new Error('Ressource WebGL indisponible');
+ Object.assign(renderer,{program,position:gl.createBuffer(),uv1:gl.createBuffer(),uv2:gl.createBuffer(),index:gl.createBuffer(),tex1:gl.createTexture(),tex2:gl.createTexture(),texMix:gl.createTexture(),dist1:gl.createTexture(),dist2:gl.createTexture(),textureVersion:-1,mixVersion:null,distanceVersion:null});
+ if(!renderer.position||!renderer.uv1||!renderer.uv2||!renderer.index||!renderer.tex1||!renderer.tex2||!renderer.texMix||!renderer.dist1||!renderer.dist2)throw new Error('Ressource WebGL indisponible');
  // Even when disabled, every sampler must have a complete texture in WebGL 1.
- gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,renderer.texMix);
- gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
- gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
- gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([0,0,0,255]));
- renderer.locations={position:gl.getAttribLocation(program,'aPosition'),uv1:gl.getAttribLocation(program,'aUv1'),uv2:gl.getAttribLocation(program,'aUv2'),resolution:gl.getUniformLocation(program,'uResolution'),mix:gl.getUniformLocation(program,'uMix'),openingMix:gl.getUniformLocation(program,'uOpeningMix'),textureMix:gl.getUniformLocation(program,'uTextureMix'),texture1:gl.getUniformLocation(program,'uTexture1'),texture2:gl.getUniformLocation(program,'uTexture2')};
- if(renderer.locations.position<0||renderer.locations.uv1<0||renderer.locations.uv2<0||!renderer.locations.resolution||!renderer.locations.mix||!renderer.locations.openingMix||!renderer.locations.textureMix||!renderer.locations.texture1||!renderer.locations.texture2)throw new Error('Attribut ou uniforme WebGL introuvable');
+ for(const [texture,unit] of [[renderer.texMix,gl.TEXTURE2],[renderer.dist1,gl.TEXTURE3],[renderer.dist2,gl.TEXTURE4]]){
+  gl.activeTexture(unit);gl.bindTexture(gl.TEXTURE_2D,texture);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([0,0,0,255]));
+ }
+ renderer.locations={position:gl.getAttribLocation(program,'aPosition'),uv1:gl.getAttribLocation(program,'aUv1'),uv2:gl.getAttribLocation(program,'aUv2'),resolution:gl.getUniformLocation(program,'uResolution'),mix:gl.getUniformLocation(program,'uMix'),openingMix:gl.getUniformLocation(program,'uOpeningMix'),textureMix:gl.getUniformLocation(program,'uTextureMix'),texture1:gl.getUniformLocation(program,'uTexture1'),texture2:gl.getUniformLocation(program,'uTexture2'),
+  distance1:gl.getUniformLocation(program,'uDistance1'),distance2:gl.getUniformLocation(program,'uDistance2'),silhouette:gl.getUniformLocation(program,'uSilhouette'),shapeMix:gl.getUniformLocation(program,'uShapeMix'),distanceRange:gl.getUniformLocation(program,'uDistanceRange'),feather:gl.getUniformLocation(program,'uFeather')};
+ if(renderer.locations.position<0||renderer.locations.uv1<0||renderer.locations.uv2<0||!renderer.locations.resolution||!renderer.locations.mix||!renderer.locations.openingMix||!renderer.locations.textureMix||!renderer.locations.texture1||!renderer.locations.texture2||
+  !renderer.locations.distance1||!renderer.locations.distance2||!renderer.locations.silhouette||!renderer.locations.shapeMix||!renderer.locations.distanceRange||!renderer.locations.feather)throw new Error('Attribut ou uniforme WebGL introuvable');
  Object.assign(renderer,{indexVersion:'',indexCount:0,indices:null});assertWebGL(gl,'Initialisation');renderer.failed=false;renderer.lost=false
 }
 function disposeWebGL(renderer){
  if(!renderer?.gl||renderer.gl.isContextLost())return;const gl=renderer.gl;
  for(const buffer of [renderer.position,renderer.uv1,renderer.uv2,renderer.index])if(buffer)gl.deleteBuffer(buffer);
- for(const texture of [renderer.tex1,renderer.tex2,renderer.texMix])if(texture)gl.deleteTexture(texture);if(renderer.program)gl.deleteProgram(renderer.program)
+ for(const texture of [renderer.tex1,renderer.tex2,renderer.texMix,renderer.dist1,renderer.dist2])if(texture)gl.deleteTexture(texture);if(renderer.program)gl.deleteProgram(renderer.program)
 }
 function initWebGLRenderer(){
  if(state.webgl&&!state.webgl.failed)return state.webgl;
@@ -1186,6 +1321,12 @@ function uploadTexture(gl,texture,image,unit){
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image)
 }
+// Raw bytes: no premultiplication or colour conversion may touch an encoded distance.
+function uploadDistanceField(gl,texture,field,unit){
+ gl.activeTexture(unit);gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,field.width,field.height,0,gl.RGBA,gl.UNSIGNED_BYTE,field.bytes)
+}
 function uploadAttribute(gl,buffer,location,data){gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,data,gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(location);gl.vertexAttribPointer(location,2,gl.FLOAT,false,0,0)}
 function renderWebGLFace(size,geometry,sourceOverrides=null){
  const r=initWebGLRenderer();if(r.failed||r.lost)return null;const {gl}=r;if(gl.isContextLost()){r.lost=true;return null}while(gl.getError()!==gl.NO_ERROR){}if(r.canvas.width!==size||r.canvas.height!==size){r.canvas.width=r.canvas.height=size}
@@ -1195,6 +1336,11 @@ function renderWebGLFace(size,geometry,sourceOverrides=null){
  const mixMap=openingMixMap(geometry,size);
  if(mixMap&&r.mixVersion!==mixMap.key){uploadTexture(gl,r.texMix,mixMap.canvas,gl.TEXTURE2);assertWebGL(gl,'Chargement des poids de visibilité');r.mixVersion=mixMap.key}
  gl.uniform1f(r.locations.openingMix,mixMap?1:0);gl.uniform1i(r.locations.textureMix,2);
+ // FIX_SDF_SILHOUETTE: coverage comes from the two interpolated silhouettes; the shader composites on white itself.
+ const silhouette=geometry.silhouette||null;
+ if(silhouette&&r.distanceVersion!==silhouette.key){uploadDistanceField(gl,r.dist1,silhouette.distances[0],gl.TEXTURE3);uploadDistanceField(gl,r.dist2,silhouette.distances[1],gl.TEXTURE4);assertWebGL(gl,'Chargement des silhouettes');r.distanceVersion=silhouette.key}
+ gl.uniform1f(r.locations.silhouette,silhouette?1:0);gl.uniform1i(r.locations.distance1,3);gl.uniform1i(r.locations.distance2,4);
+ if(silhouette){gl.uniform1f(r.locations.shapeMix,geometry.t);gl.uniform1f(r.locations.distanceRange,silhouette.range);gl.uniform1f(r.locations.feather,silhouetteFeather(silhouette,geometry.t))}
  const count=geometry.raw1.length,positions=new Float32Array(count*2),uv1=new Float32Array(count*2),uv2=new Float32Array(count*2),q=size/SIZE;
  for(let i=0;i<count;i++){positions[i*2]=geometry.target[i].x*q;positions[i*2+1]=geometry.target[i].y*q;uv1[i*2]=geometry.raw1[i].x/SIZE;uv1[i*2+1]=geometry.raw1[i].y/SIZE;uv2[i*2]=geometry.raw2[i].x/SIZE;uv2[i*2+1]=geometry.raw2[i].y/SIZE}
  uploadAttribute(gl,r.position,r.locations.position,positions);uploadAttribute(gl,r.uv1,r.locations.uv1,uv1);uploadAttribute(gl,r.uv2,r.locations.uv2,uv2);assertWebGL(gl,'Chargement du maillage');

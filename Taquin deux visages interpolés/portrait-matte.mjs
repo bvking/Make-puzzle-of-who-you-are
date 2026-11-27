@@ -179,6 +179,163 @@ export function createPortraitMatte(options) {
   return {width, height, alpha, method, warning, coverage:foregroundPixels / mask.length, featherPx:radius};
 }
 
+// ---------------------------------------------------------------------------
+// Silhouette data for the renderers (C1). The prepared white portrait remains
+// the exact endpoint; these fields let a renderer interpolate the two heads
+// instead of fading each head against white, and composite on white last.
+// ---------------------------------------------------------------------------
+
+/** Signed distances are encoded on 16 bits over ±256 source pixels. */
+export const SILHOUETTE_DISTANCE_RANGE = 256;
+
+function checkedMatte(matte) {
+  const {width, height, alpha} = matte || {};
+  dimensions(width, height);
+  if (!alpha || alpha.length !== width * height) throw new RangeError('The portrait matte must hold one alpha value per pixel.');
+  return {width, height, alpha};
+}
+
+// Exact 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher).
+function squaredDistance1D(f, n, out, v, z) {
+  let k = 0; v[0] = 0; z[0] = -Infinity; z[1] = Infinity;
+  const cut = (q, p) => (f[q] + q * q - f[p] - p * p) / (2 * (q - p));
+  for (let q = 1; q < n; q++) {
+    let s = cut(q, v[k]);
+    while (s <= z[k]) s = cut(q, v[--k]);
+    v[++k] = q; z[k] = s; z[k + 1] = Infinity;
+  }
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    out[q] = (q - v[k]) * (q - v[k]) + f[v[k]];
+  }
+}
+
+function squaredDistanceToFeatures(feature, width, height) {
+  const far = 1e20, n = Math.max(width, height), grid = new Float64Array(width * height);
+  const f = new Float64Array(n), out = new Float64Array(n), v = new Int32Array(n), z = new Float64Array(n + 1);
+  for (let i = 0; i < grid.length; i++) grid[i] = feature[i] ? 0 : far;
+  for (let x = 0; x < width; x++) {
+    for (let y = 0; y < height; y++) f[y] = grid[y * width + x];
+    squaredDistance1D(f, height, out, v, z);
+    for (let y = 0; y < height; y++) grid[y * width + x] = out[y];
+  }
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) f[x] = grid[row + x];
+    squaredDistance1D(f, width, out, v, z);
+    for (let x = 0; x < width; x++) grid[row + x] = out[x];
+  }
+  return grid;
+}
+
+/**
+ * Signed distance in pixels to the matte's alpha = 0.5 contour, negative inside.
+ * It reproduces the inward feather: alpha/255 = smoothstep(-r/2, r/2, -distance)
+ * at every pixel centre (r = featherPx), so a renderer can interpolate two
+ * silhouettes and still meet each prepared portrait at its endpoint. The frame
+ * border counts as background, as in the feather.
+ */
+export function matteSignedDistance(matte) {
+  const {width, height, alpha} = checkedMatte(matte);
+  const radius = Number.isFinite(matte.featherPx) ? clamp(matte.featherPx, 1, 3) : 2, half = radius / 2;
+  const paddedWidth = width + 2, background = new Uint8Array(paddedWidth * (height + 2)).fill(1), head = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const i = y * width + x;
+    if (alpha[i]) {head[i] = 1; background[(y + 1) * paddedWidth + x + 1] = 0;}
+  }
+  const inside = squaredDistanceToFeatures(background, paddedWidth, height + 2), outside = squaredDistanceToFeatures(head, width, height);
+  const result = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const i = y * width + x, value = alpha[i];
+    if (!value) result[i] = half - .5 + Math.sqrt(outside[i]);
+    else if (value < 255) result[i] = radius * (Math.sin(Math.asin(1 - 2 * value / 255) / 3));
+    else result[i] = Math.min(-half, half + .5 - Math.sqrt(inside[(y + 1) * paddedWidth + x + 1]));
+  }
+  return result;
+}
+
+/** RGBA bytes for a WebGL 1 texture: R high byte, G low byte, B 0, A 255. */
+export function encodeSignedDistance(distance, range = SILHOUETTE_DISTANCE_RANGE) {
+  if (!(distance instanceof Float32Array) || !(range > 0)) throw new TypeError('A Float32Array of distances and a positive range are required.');
+  const bytes = new Uint8Array(distance.length * 4);
+  for (let i = 0; i < distance.length; i++) {
+    const value = Math.round(clamp((distance[i] / range + 1) / 2, 0, 1) * 65535);
+    bytes[i * 4] = value >>> 8; bytes[i * 4 + 1] = value & 255; bytes[i * 4 + 3] = 255;
+  }
+  return bytes;
+}
+
+/** Inverse of encodeSignedDistance for one texel, as the shader computes it. */
+export function decodeSignedDistance(high, low, range = SILHOUETTE_DISTANCE_RANGE) {
+  return ((high * 256 + low) / 65535 * 2 - 1) * range;
+}
+
+/**
+ * Opaque RGBA copy of the source whose colours continue past the matte.
+ * Pixels with alpha > 0 keep their exact original colour, so compositing this
+ * copy with the matte alpha on white gives back the prepared portrait. Pixels
+ * outside the matte receive a push-pull fill computed from fully opaque head
+ * pixels only: bilinear sampling and blending near the silhouette therefore
+ * never pull white or the original background into the head. The fill is
+ * synthesized colour; renderers only use it within a few pixels of an edge.
+ */
+export function extendPortraitColors(rgba, matte) {
+  const {width, height, alpha} = checkedMatte(matte);
+  if (!rgba || rgba.length !== width * height * 4) throw new RangeError('RGBA pixels and portrait matte must have matching dimensions.');
+  const levels = [];
+  let w = width, h = height, weight = new Float32Array(w * h), color = new Float32Array(w * h * 3);
+  for (let i = 0; i < weight.length; i++) {
+    const k = alpha[i] === 255 && rgba[i * 4 + 3] === 255 ? 1 : 0;
+    weight[i] = k;
+    for (let c = 0; c < 3; c++) color[i * 3 + c] = rgba[i * 4 + c] * k;
+  }
+  levels.push({w, h, weight, color});
+  // Pull: weighted 2×2 averages, weights saturating at one (premultiplied colour).
+  while (w > 1 || h > 1) {
+    const nw = Math.ceil(w / 2), nh = Math.ceil(h / 2), nweight = new Float32Array(nw * nh), ncolor = new Float32Array(nw * nh * 3);
+    for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
+      let sum = 0, r = 0, g = 0, b = 0;
+      for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+        const sx = 2 * x + dx, sy = 2 * y + dy;
+        if (sx >= w || sy >= h) continue;
+        const i = sy * w + sx;
+        sum += weight[i]; r += color[i * 3]; g += color[i * 3 + 1]; b += color[i * 3 + 2];
+      }
+      const o = y * nw + x, saturated = Math.min(1, sum), scale = sum > 0 ? saturated / sum : 0;
+      nweight[o] = saturated; ncolor[o * 3] = r * scale; ncolor[o * 3 + 1] = g * scale; ncolor[o * 3 + 2] = b * scale;
+    }
+    w = nw; h = nh; weight = nweight; color = ncolor;
+    levels.push({w, h, weight, color});
+  }
+  // Push: fill each level's missing weight from the bilinearly upsampled coarser fill.
+  const top = levels.at(-1);
+  let filled = top.weight[0] > 0 ? Float32Array.from(top.color, value => value / top.weight[0]) : new Float32Array([255, 255, 255]);
+  for (let l = levels.length - 2; l >= 0; l--) {
+    const level = levels[l], up = levels[l + 1], next = new Float32Array(level.w * level.h * 3);
+    for (let y = 0; y < level.h; y++) {
+      const uy = clamp((y + .5) / 2 - .5, 0, up.h - 1), y0 = Math.floor(uy), y1 = Math.min(up.h - 1, y0 + 1), fy = uy - y0;
+      for (let x = 0; x < level.w; x++) {
+        const ux = clamp((x + .5) / 2 - .5, 0, up.w - 1), x0 = Math.floor(ux), x1 = Math.min(up.w - 1, x0 + 1), fx = ux - x0;
+        const i = y * level.w + x, missing = 1 - level.weight[i];
+        for (let c = 0; c < 3; c++) {
+          const sample = (1 - fy) * ((1 - fx) * filled[(y0 * up.w + x0) * 3 + c] + fx * filled[(y0 * up.w + x1) * 3 + c]) +
+            fy * ((1 - fx) * filled[(y1 * up.w + x0) * 3 + c] + fx * filled[(y1 * up.w + x1) * 3 + c]);
+          next[i * 3 + c] = level.color[i * 3 + c] + missing * sample;
+        }
+      }
+    }
+    filled = next;
+  }
+  const output = new Uint8ClampedArray(rgba.length);
+  for (let i = 0; i < alpha.length; i++) {
+    const j = i * 4;
+    for (let c = 0; c < 3; c++) output[j + c] = alpha[i] ? rgba[j + c] : filled[i * 3 + c];
+    output[j + 3] = 255;
+  }
+  return output;
+}
+
 /** Composite RGBA pixels onto opaque pure white; no canvas or source mutation. */
 export function compositePortraitOnWhite(rgba, matte) {
   const {width, height, alpha} = matte;

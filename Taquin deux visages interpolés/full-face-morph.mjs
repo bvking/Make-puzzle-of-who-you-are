@@ -112,12 +112,12 @@ export function similarityMLS(point,source,target){
 // Each triangle is weighted by the mean of its two endpoint areas, so a tiny
 // eyelid triangle cannot outweigh an entire cheek. Sampling cannot certify
 // what happens between positions; callers must keep that limitation visible.
-export function assessSampledMorphPath(first,second,triangles,targetAt,{steps=32}={}){
+export function assessSampledMorphPath(first,second,triangles,targetAt,{steps=32,details=false}={}){
  const invalid=()=>({valid:false,flipArea:1,collapseArea:1,triangles:0,samples:0});
  if(!Array.isArray(first)||!Array.isArray(second)||!Array.isArray(triangles)||!triangles.length||
   typeof targetAt!=='function'||!Number.isInteger(steps)||steps<1||steps>4096)return invalid();
  const entries=[];let largestWeight=0;
- for(const ids of triangles){
+ for(const [index,ids] of triangles.entries()){
   if(!Array.isArray(ids)||ids.length!==3||new Set(ids).size!==3||
    !ids.every(id=>Number.isInteger(id)&&id>=0&&finite(first[id])&&finite(second[id])))return invalid();
   const start=area(...ids.map(id=>first[id])),end=area(...ids.map(id=>second[id]));
@@ -127,7 +127,7 @@ export function assessSampledMorphPath(first,second,triangles,targetAt,{steps=32
   // closed below. Zero-area pieces alongside usable triangles contribute zero.
   if(weight===0)continue;
   const orientation=Math.sign(Math.abs(start)>=Math.abs(end)?start:end);
-  entries.push({ids,weight,maximum,orientation,minArea:Math.min(Math.abs(start),Math.abs(end)),
+  entries.push({index,ids,weight,maximum,orientation,minArea:Math.min(Math.abs(start),Math.abs(end)),
    flipped:start*orientation<0||end*orientation<0});
   largestWeight=Math.max(largestWeight,weight);
  }
@@ -143,13 +143,18 @@ export function assessSampledMorphPath(first,second,triangles,targetAt,{steps=32
    }
   }
  }catch{return invalid()}
- let total=0,flipped=0,collapsed=0;
+ let total=0,flipped=0,collapsed=0;const failed=[];
  for(const entry of entries){
   const weight=entry.weight/largestWeight;total+=weight;
   if(entry.flipped)flipped+=weight;
   else if(entry.minArea/entry.maximum<.025)collapsed+=weight;
+  else continue;
+  failed.push({index:entry.index,flipped:entry.flipped,weight});
  }
- return {valid:true,flipArea:flipped/total,collapseArea:collapsed/total,triangles:entries.length,samples:steps+1};
+ const result={valid:true,flipArea:flipped/total,collapseArea:collapsed/total,triangles:entries.length,samples:steps+1};
+ // details: which input triangles fold or collapse, with their share of the total weight.
+ if(details)result.failed=failed.map(entry=>({...entry,weight:entry.weight/total}));
+ return result;
 }
 
 export function createFullFaceMorph(first,second,skinTriangles,faceOval,{strength=.35,poseNormalization=true,irisAlignment=true}={}){

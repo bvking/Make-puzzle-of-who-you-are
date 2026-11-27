@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {createPortraitMatte,compositePortraitOnWhite} from '../Taquin deux visages interpolés/portrait-matte.mjs';
+import {createPortraitMatte,compositePortraitOnWhite,extendPortraitColors,matteSignedDistance,encodeSignedDistance,SILHOUETTE_DISTANCE_RANGE} from '../Taquin deux visages interpolés/portrait-matte.mjs';
 
 const page=readFileSync(new URL('../Taquin deux visages interpolés/v15-multiview.html',import.meta.url),'utf8');
 const between=(start,end)=>page.slice(page.indexOf(start),page.indexOf(end,page.indexOf(start)));
@@ -13,7 +13,10 @@ function preparationSetup(kind){
  const input=new Uint8ClampedArray(size*size*4);
  for(let i=0;i<size*size;i++)input.set([20,70,130,255],i*4);
  const photo={getContext:()=>({getImageData:()=>({data:input})})},original=input.slice();
- let output,closed=0;
+ // Each mock canvas keeps its own pixels: the first is the white portrait,
+ // the second the colours continued past the matte (FIX_MATTE_ALPHA_SOURCES).
+ let closed=0;const canvases=[];
+ const makeCanvas=()=>{const canvas={data:null,getContext:()=>({createImageData:()=>({data:new Uint8ClampedArray(input.length)}),putImageData(image){canvas.data=image.data}})};canvases.push(canvas);return canvas};
  const categories=new Uint8Array(size*size);
  for(let y=6;y<29;y++)for(let x=10;x<30;x++)categories[y*size+x]=y<12?1:3;
  const planes=Array.from({length:6},()=>new Float32Array(size*size));
@@ -24,12 +27,13 @@ function preparationSetup(kind){
  };
  if(kind==='confidence')result.confidenceMasks=planes.map(data=>({width:size,height:size,getAsFloat32Array:()=>data}));
  const segmenter=kind==='missing'?null:{segment(source){assert.equal(source,photo);if(kind==='throw')throw Error('inference unavailable');return result}};
- const injected=new Function('SIZE','state','headRingBasis','ensureSegmenter','createPortraitMatte','compositePortraitOnWhite','makeCanvas','headRingFromMaskSampler','bilinearMaskValue','console',prepareSource+';return prepareWhitePortrait');
- const prepare=injected(size,{faceOval:[0,1,2,3]},()=>({down:{x:0,y:1}}),async()=>segmenter,createPortraitMatte,compositePortraitOnWhite,
-  ()=>({getContext:()=>({createImageData:()=>({data:new Uint8ClampedArray(input.length)}),putImageData(image){output=image.data}})}),
+ const injected=new Function('SIZE','state','headRingBasis','ensureSegmenter','createPortraitMatte','compositePortraitOnWhite','makeCanvas','headRingFromMaskSampler','bilinearMaskValue','console',
+  'FIX_MATTE_ALPHA_SOURCES','extendPortraitColors','matteSignedDistance','encodeSignedDistance','SILHOUETTE_DISTANCE_RANGE',prepareSource+';return prepareWhitePortrait');
+ const prepare=injected(size,{faceOval:[0,1,2,3]},()=>({down:{x:0,y:1}}),async()=>segmenter,createPortraitMatte,compositePortraitOnWhite,makeCanvas,
   (_points,_width,_height,sample)=>({centre:sample(20,20),background:sample(0,0)}),
-  (data,width,height,x,y)=>data[Math.max(0,Math.min(height-1,Math.floor(y)))*width+Math.max(0,Math.min(width-1,Math.floor(x)))],{warn(){}});
- return{prepare,photo,landmarks,input,original,get output(){return output},get closed(){return closed}};
+  (data,width,height,x,y)=>data[Math.max(0,Math.min(height-1,Math.floor(y)))*width+Math.max(0,Math.min(width-1,Math.floor(x)))],{warn(){}},
+  true,extendPortraitColors,matteSignedDistance,encodeSignedDistance,SILHOUETTE_DISTANCE_RANGE);
+ return{prepare,photo,landmarks,input,original,canvases,get output(){return canvases[0]?.data},get closed(){return closed}};
 }
 
 test('preparation copies multiclass model data before releasing it and whites the real source without mutation',async()=>{
@@ -42,8 +46,25 @@ test('preparation copies multiclass model data before releasing it and whites th
   assert.deepEqual(d.output.slice(centre,centre+4),d.original.slice(centre,centre+4));
   assert.deepEqual(result.headRing,{centre:true,background:false});
   assert.deepEqual(d.input,d.original);
+  assertSilhouette(d,result);
  }
 });
+
+// FIX_MATTE_ALPHA_SOURCES: the white portrait is unchanged; the silhouette data
+// keeps every matte pixel's original colour, is opaque, and its signed distance
+// gives back the matte alpha exactly, so a renderer can reach both endpoints.
+function assertSilhouette(d,result){
+ const silhouette=result.silhouette,size=40;
+ assert.ok(silhouette,'silhouette data is attached to the prepared portrait');
+ assert.equal(silhouette.color,d.canvases[1]);assert.equal(silhouette.range,SILHOUETTE_DISTANCE_RANGE);assert.equal(silhouette.feather,result.featherPx/2);
+ const color=d.canvases[1].data;assert.equal(silhouette.distance.length,size*size);assert.equal(silhouette.encoded.length,size*size*4);
+ for(let i=0;i<size*size;i++){
+  assert.equal(color[i*4+3],255);
+  if(result.alpha[i])assert.deepEqual(Array.from(color.slice(i*4,i*4+3)),Array.from(d.original.slice(i*4,i*4+3)));
+  const u=Math.min(1,Math.max(0,(silhouette.feather-silhouette.distance[i])/(2*silhouette.feather)));
+  assert.ok(Math.abs(u*u*(3-2*u)*255-result.alpha[i])<.5,'alpha from signed distance at '+i);
+ }
+}
 
 test('unavailable segmentation still prepares a new opaque white source with an explicit oval warning',async()=>{
  for(const kind of ['missing','throw']){
@@ -54,6 +75,7 @@ test('unavailable segmentation still prepares a new opaque white source with an 
    assert.equal(d.output[i+3],255);
    if(!result.alpha[i/4])assert.deepEqual(Array.from(d.output.slice(i,i+4)),[255,255,255,255]);
   }
+  assertSilhouette(d,result);
  }
 });
 
