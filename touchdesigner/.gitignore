@@ -1,0 +1,9 @@
+Backup/
+*.[0-9]*.toe
+CrashAutoSave*
+*.dmp
+.venv/
+models/
+morphing_td/docs/captures/
+__pycache__/
+.DS_Store
