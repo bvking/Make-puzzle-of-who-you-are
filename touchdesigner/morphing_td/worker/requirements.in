@@ -1,0 +1,6 @@
+# Dépendances directes du worker (PyPI uniquement). Versions résolues et figées, avec empreintes,
+# dans requirements.txt (pip install --require-hashes -r requirements.txt).
+mediapipe==1.2.3
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+websockets

@@ -31,3 +31,7 @@ Les images `prepared-*.png` sont des adaptations des photographies originales : 
 ## Topologie MediaPipe
 
 `topology.json` reprend les constantes numériques de tessellation et d'ovale de `@mediapipe/tasks-vision` 0.10.35 (The MediaPipe Authors / Google, [Apache-2.0](mediapipe-LICENSE.txt), https://github.com/google-ai-edge/mediapipe), extraites par le banc V20 sans code exécutable, ainsi que des listes d'indices du moteur V20 et de l'annexe A de la spécification.
+
+## Modèle canonique MediaPipe
+
+`canonical_face.json` contient le modèle canonique du visage de MediaPipe (468 sommets en centimètres, 898 triangles au bobinage cohérent, et la base Procrustes de 33 repères pondérés), extrait sans modification numérique du fichier officiel `face_landmarker.task` (float16/1, SHA-256 `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`, membre `geometry_pipeline_metadata_landmarks.binarypb`) par `scripts/prep/extraire_modele_canonique.py`. Données du modèle de The MediaPipe Authors / Google, [Apache-2.0](mediapipe-LICENSE.txt). Ce n'est pas une donnée de visage : il ne décrit aucune personne photographiée. Il sert au trajet de pose 3D (Procrustes) et à la garde canonique (bobinage).

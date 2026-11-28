@@ -2,15 +2,19 @@
 
 Même géométrie (morph_geometrie) et même équation de mélange que le GPU :
   - rastérisation barycentrique aux centres des pixels, triangles dans l'ordre (cadre puis
-    visage), sans test de profondeur (comme la V20 et le GLSL MAT au J2) ;
+    visage) ; avec profondeur (drapeau Profondeur, J3) : test « plus proche » sur z interpolé
+    (projection orthographique : z est linéaire à l'écran), comme le Render TOP ;
   - échantillonnage bilinéaire des portraits préparés (centres des texels en i + 0,5, bords tenus) ;
   - mélange en OKLab (drapeau Oklab) ou en lumière linéaire (V20) ; sortie sRGB 8 bits arrondie ;
   - extrémités exactes : t ≤ 0,0001 → A, t ≥ 0,9999 → B.
+Mesures de géométrie (J3) : pixels de pli (triangle visible vu de dos alors qu'un triangle de
+face couvre aussi le pixel, définition du prototype « visibilite-pose ») et pixels d'une seule
+tête (alphas des détourages transportés par le maillage, prototype « silhouette »).
 Aucune image n'est écrite par ce module.
 """
 import numpy as np
 
-from morph_geometrie import TAILLE, sommets_a
+from morph_geometrie import NB_REPERES, TAILLE, aires_triangles, sommets_3d
 
 SEUIL_EXTREMITE = 0.0001
 
@@ -75,19 +79,20 @@ def bilineaire(image, x, y):
 	return haut * (1 - ay) + bas * ay
 
 
-def rendre(modele, image_a, image_b, t, oklab=True):
-	"""Image (768, 768, 3) uint8, ligne 0 en haut. image_* : uint8 (768, 768, ≥3)."""
-	if t <= SEUIL_EXTREMITE:
-		return image_a[..., :3].copy()
-	if t >= 1 - SEUIL_EXTREMITE:
-		return image_b[..., :3].copy()
-	ia = image_a[..., :3].astype(np.float64) / 255
-	ib = image_b[..., :3].astype(np.float64) / 255
-	cible = sommets_a(modele, t)
+def rasteriser(modele, t, profondeur=False, bobinage=None):
+	"""Rastérise le maillage à l'instant t. Renvoie (uv (768, 768, 4) en pixels source A puis B,
+	couvert, triangle visible (index, −1 si aucun), face avant couverte (si bobinage donné)).
+	bobinage : signe par triangle (+1 sortant) pour la mesure des plis (triangles du visage)."""
+	cible = sommets_3d(modele, t)
 	src_a, src_b = modele['bruts_a'], modele['bruts_b']
 	uv = np.zeros((TAILLE, TAILLE, 4))
-	couvert = np.zeros((TAILLE, TAILLE), dtype=bool)
-	for i0, i1, i2 in modele['triangles']:
+	zbuf = np.full((TAILLE, TAILLE), np.inf)
+	visible = np.full((TAILLE, TAILLE), -1, dtype=np.int64)
+	avant = np.zeros((TAILLE, TAILLE), dtype=bool)
+	tri = np.asarray(modele['triangles'], dtype=np.int64)
+	aires = aires_triangles(cible[:, :2], tri)
+	n_cadre = modele['nb_triangles_cadre']
+	for k, (i0, i1, i2) in enumerate(tri):
 		p0, p1, p2 = cible[i0], cible[i1], cible[i2]
 		det = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1])
 		if not abs(det) > 1e-12:
@@ -108,12 +113,66 @@ def rendre(modele, image_a, image_b, t, oklab=True):
 			continue
 		b0, b1, b2 = b0[dedans], b1[dedans], b2[dedans]
 		yy, xx = ys[dedans], xs[dedans]
-		for k, src in ((0, src_a), (2, src_b)):
-			uv[yy, xx, k] = b0 * src[i0, 0] + b1 * src[i1, 0] + b2 * src[i2, 0]
-			uv[yy, xx, k + 1] = b0 * src[i0, 1] + b1 * src[i1, 1] + b2 * src[i2, 1]
-		couvert[yy, xx] = True
+		if bobinage is not None and k >= n_cadre and bobinage[k] * aires[k] < 0:
+			avant[yy, xx] = True
+		if profondeur:
+			z = b0 * p0[2] + b1 * p1[2] + b2 * p2[2]
+			gagne = z < zbuf[yy, xx]
+			b0, b1, b2, yy, xx, z = b0[gagne], b1[gagne], b2[gagne], yy[gagne], xx[gagne], z[gagne]
+			zbuf[yy, xx] = z
+		for c, src in ((0, src_a), (2, src_b)):
+			uv[yy, xx, c] = b0 * src[i0, 0] + b1 * src[i1, 0] + b2 * src[i2, 0]
+			uv[yy, xx, c + 1] = b0 * src[i0, 1] + b1 * src[i1, 1] + b2 * src[i2, 1]
+		visible[yy, xx] = k
+	return uv, visible >= 0, visible, avant
+
+
+def rendre(modele, image_a, image_b, t, oklab=True, profondeur=False):
+	"""Image (768, 768, 3) uint8, ligne 0 en haut. image_* : uint8 (768, 768, ≥3)."""
+	if t <= SEUIL_EXTREMITE:
+		return image_a[..., :3].copy()
+	if t >= 1 - SEUIL_EXTREMITE:
+		return image_b[..., :3].copy()
+	ia = image_a[..., :3].astype(np.float64) / 255
+	ib = image_b[..., :3].astype(np.float64) / 255
+	uv, couvert, _, _ = rasteriser(modele, t, profondeur)
 	a = bilineaire(ia, uv[..., 0], uv[..., 1])
 	b = bilineaire(ib, uv[..., 2], uv[..., 3])
 	sortie = melanger(a, b, t, oklab)
 	sortie[~couvert] = 1.0      # composite sur blanc opaque
 	return np.round(np.clip(sortie, 0, 1) * 255).astype(np.uint8)
+
+
+def bobinage_maillage(modele, ci):
+	"""Signe sortant de chaque triangle du maillage (visage seulement ; 0 pour le cadre).
+	Triangles indécidables par le modèle canonique (iris) : orientés comme dans A, de face."""
+	from morph_geometrie import bobinage_canonique
+	tri = np.asarray(modele['triangles'], dtype=np.int64)
+	signe = np.zeros(len(tri), dtype=np.int64)
+	n_cadre = modele['nb_triangles_cadre']
+	visage = tri[n_cadre:]
+	can = bobinage_canonique(visage, ci)
+	aire_a = aires_triangles(modele['bruts_a'][:, :2], visage)
+	signe[n_cadre:] = np.where(can != 0, can, -np.sign(aire_a))
+	return signe
+
+
+def plis(modele, t, ci, profondeur):
+	"""Pixels de pli : le triangle visible du visage est vu de dos (bobinage canonique) alors
+	qu'un triangle du visage vu de face couvre aussi ce pixel."""
+	signe = bobinage_maillage(modele, ci)
+	cible = sommets_3d(modele, t)
+	aires = aires_triangles(cible[:, :2], np.asarray(modele['triangles'], dtype=np.int64))
+	_, _, visible, avant = rasteriser(modele, t, profondeur, signe)
+	vu = visible >= modele['nb_triangles_cadre']
+	dos = np.zeros(visible.shape, dtype=bool)
+	dos[vu] = signe[visible[vu]] * aires[visible[vu]] > 0
+	return int((dos & avant).sum())
+
+
+def une_seule_tete(modele, alpha_a8, alpha_b8, t, profondeur=False):
+	"""Part de l'image couverte par une seule des deux têtes transportées (alpha ≥ 0,5)."""
+	uv, _, _, _ = rasteriser(modele, t, profondeur)
+	a = bilineaire(alpha_a8[..., None].astype(np.float64) / 255, uv[..., 0], uv[..., 1])[..., 0]
+	b = bilineaire(alpha_b8[..., None].astype(np.float64) / 255, uv[..., 2], uv[..., 3])[..., 0]
+	return float(((a >= 0.5) ^ (b >= 0.5)).mean())

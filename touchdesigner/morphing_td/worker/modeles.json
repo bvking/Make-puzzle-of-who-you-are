@@ -1,0 +1,10 @@
+{
+ "face_landmarker": {
+  "fichier": "models/face_landmarker.task",
+  "url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+  "taille": 3758596,
+  "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+  "licence": "Apache-2.0",
+  "role": "478 repères, 52 blendshapes, matrice 4 x 4 (même modèle que la V20 web)"
+ }
+}

@@ -43,12 +43,44 @@ class AppExt:
 		return [o for o in self.ownerComp.findChildren()
 			if o.OPType in ('scriptCHOP', 'scriptSOP', 'scriptDAT', 'scriptTOP', 'scriptPOP')]
 
+	# Jalon J7 (direct) : composants qui ont leur propre routine de sauvegarde.
+	#   consentement : cases enregistrées à 0 (la séance garde son consentement) ;
+	#   capture      : case « Activer la caméra » enregistrée à 0 ;
+	#   worker_ia    : table du WebSocket DAT vidée.
+	# Les repères vivent dans les attributs de ReperesExt (jamais sauvegardés) ; le Script CHOP
+	# reperes_direct/points ne produit rien pendant l'enregistrement (contrat ci-dessus).
+	COMPOSANTS_SAUVEGARDE = ('consentement', 'capture', 'worker_ia')
+
+	def _Composants(self):
+		return [c for c in (self.ownerComp.op(n) for n in self.COMPOSANTS_SAUVEGARDE) if c is not None]
+
 	def AvantSauvegarde(self):
 		self.Sauvegarde = True
+		for c in self._Composants():
+			c.AvantSauvegarde()
 		for o in self._OperateursScriptes():
 			o.cook(force=True)
 
 	def ApresSauvegarde(self):
 		self.Sauvegarde = False
+		for c in self._Composants():
+			c.ApresSauvegarde()
 		for o in self._OperateursScriptes():
 			o.cook(force=True)
+
+	def Demarrage(self):
+		"""Ouverture du projet : aucune caméra sans un nouveau geste de la personne (spec §4.4)."""
+		cons, cap = self.ownerComp.op('consentement'), self.ownerComp.op('capture')
+		if cons is not None:
+			cons.par.Accepte = False
+			cons.par.Majeur = False
+		if cap is not None:
+			cap.par.Active = False
+
+	def Fermeture(self):
+		"""Fermeture du projet : arrêt du worker (attente bornée), effacement des repères."""
+		w, r = self.ownerComp.op('worker_ia'), self.ownerComp.op('reperes_direct')
+		if w is not None:
+			w.ArreteEtAttend()
+		if r is not None:
+			r.Purge()

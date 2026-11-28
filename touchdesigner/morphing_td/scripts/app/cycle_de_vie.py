@@ -1,4 +1,4 @@
-"""
+﻿"""
 Execute DAT
 
 me - this DAT
@@ -9,7 +9,9 @@ Make sure the corresponding toggle is enabled in the Execute DAT.
 def onStart():
 	"""
 	Called when the project starts.
+	Cases de consentement et caméra remises à 0 (spec §4.4).
 	"""
+	parent.App.Demarrage()
 	return
 
 def onCreate():
@@ -21,7 +23,9 @@ def onCreate():
 def onExit():
 	"""
 	Called when the project exits.
+	Arrêt du worker et effacement des repères en mémoire (spec §5.6).
 	"""
+	parent.App.Fermeture()
 	return
 
 def onFrameStart(frame: int):

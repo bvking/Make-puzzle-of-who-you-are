@@ -132,3 +132,214 @@ Changer T puis lire `sortie.numpyArray()` dans le même script, même après `co
 3. Test de profondeur 2D pour ramener la parité p04→p05 sous 16.
 4. Silhouette (J3), et décider si la couverture tête/fond se mélange en lumière linéaire (spec §4.9 étape 4.1), pour éviter les zones fantômes sombres en OKLab.
 5. Écrire les tests de rendu avec une trame de décalage entre réglage et lecture.
+
+## 28/11/2026 — Jalon J1, partie « préparation » (cartes par portrait)
+
+Périmètre de cette passe : les cartes de la spec §4.7.3 que le jalon J3 consommera (alpha, distance signée, couleurs prolongées, confiances cheveux et accessoires, bande basse OKLab), leur chargement dans TouchDesigner et leurs tests. Hors de cette passe : le calque lunettes construit (groupes rigides), les ouvertures bouche/yeux, les archives ZIP v1/v2.
+
+### Fait
+- **Modèle officiel** `selfie_multiclass_256x256` (float32/1, même URL que la V20 : storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/…), dans `morphing_td/models/` (ignoré par Git) : **SHA-256 `c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0`**, 16 371 837 octets.
+- **Script reproductible** `scripts/prep/preparer_cartes.py` (venv du scratchpad, mediapipe 1.2.3, numpy, opencv ; rien d'installé dans TouchDesigner) :
+  - entrées : recadrages 768² de l'import web (`crop-<clé>.png`), repères et topologie de `data/`, portrait préparé publié (`data/prepared-<clé>.png`) ;
+  - détourage V20 porté à l'identique (`portrait-matte.mjs` et `prepareWhitePortrait`) : classes 1 + 3 + 5 ≥ 0,45, calotte anatomique orientée yeux–menton, ovale opaque, composantes 8-connexes au visage, validation 35 % / 98 %, adoucissement chamfer 2 px (float32 et arrondis `Uint8ClampedArray` reproduits), composition sur blanc ;
+  - distance signée et couleurs prolongées : port exact de `matteSignedDistance` et `extendPortraitColors` du prototype « silhouette » (transformée de distance euclidienne exacte, push-pull à partir des seuls pixels α = 255) ;
+  - bande basse : `lowBandPixels` du prototype « fondu » (OKLab, flou gaussien masqué par l'ovale en 3 boîtes, σ = 0,09 × distance interoculaire, à 256 px) ;
+  - « réconciliation » de l'alpha avec le portrait publié (drapeau, actif par défaut) : sans objet ici (0 pixel à corriger) ;
+  - refuse toute clé autre que open-laugh, brow-frown, closed-eyes (ou p03, p04, p05) ; p01/p02, closed-mouth et teeth-smile ne sont jamais ouverts ;
+  - sorties dans `data/prep/<clé>/` (ignoré par Git : `data/prep/.gitignore`) : `alpha.png`, `distance.exr`, `couleurs.png`, `cheveux.png`, `accessoires.png`, `bande_basse.png`, `manifeste.json` (tailles, encodages, SHA-256 des cartes, du modèle et des entrées, mesures), plus l'index `data/prep/manifeste.json`.
+- **TouchDesigner** (`/app/donnees`) :
+  - page de paramètres « Cartes » : `Prep` (dossier, relatif), `Visagea`, `Visageb` (menus des 3 clés ; par défaut, expression qui suit la paire courante de `morph2d`) ; `parentshortcut` Donnees ;
+  - sous-COMP `cartes` : 12 Movie File In TOP (`a_*`, `b_*` × alpha, distance, couleurs, cheveux, accessoires, bande_basse), chemins relatifs par expression, format fixé à la source (`mono16fixed`, `mono16float` pour la distance, `rgba8fixed`, `rgba16fixed`), décodage « best », espace couleur « passthrough », pas de prémultiplication ;
+  - `DonneesExt` : `CARTES`, `CleCote(cote)`, `Carte(cote, nom)`, `Cartes(cote)`, `ManifesteCartes(cle)`, `RechargerCartes()`, `LireExrDemi(chemin)`.
+- **Aperçu** (`/app/apercu`) : paramètres `Vue` (Repères J0 / Cartes J1, défaut Repères) et `Cotecartes` ; GLSL TOP `cartes_vue` (`scripts/glsl/cartes_vue.frag`) : quatre tuiles alpha | distance signée | cheveux | accessoires ; Switch TOP `vue` avant `ecran`. Capture locale : `docs/captures/j1-cartes-p04-brow-frown.png` (et `j1-bande-basse-p03-p04-p05.png`, contrôle hors TouchDesigner).
+- **Tests de fumée** : 6 tests J1 ajoutés (manifestes et SHA-256 des 3 visages, paire courante, formats et tailles des 12 TOP, relecture exacte, décodage sur blanc et distance → alpha, vue de l'aperçu).
+
+### Mesures
+- **Portrait publié reproduit au bit près** sur p03, p04, p05 : composition sur blanc de l'alpha recalculé = `prepared-<clé>.png` (0 pixel différent, écart max 0), **avant** toute réconciliation. L'inférence MediaPipe Python (XNNPACK) donne donc ici le même détourage que l'application web.
+- Alpha : uniquement les valeurs de l'adoucissement V20 {0, 40, 111, 215, 254, 255} ; ovale à 255 sur 99,32 / 99,82 / 99,59 % de ses pixels (p03 / p04 / p05), 100 % à plus de 2 px de son bord ; coins 12 × 12 blancs et alpha 0.
+- Méthode « head-segmentation » pour les 3 ; part de l'ovale en premier plan 0,990 / 0,998 / 0,991 ; couverture 0,511 / 0,544 / 0,483.
+- **Distance → alpha** (spec : < 0,5 niveau) : float32 exact ; **demi-flottant (fichier livré) 0,016 niveau**, arrondi exact partout ; encodage 16 bits entier ±256 px du prototype : 0,637 niveau (non retenu).
+- Couleurs prolongées composées avec l'alpha sur blanc = portrait publié (exact, 3 visages).
+- Bande basse : σ = 6,17 / 6,16 / 4,91 px à 256 (rayon de boîte 6 / 6 / 4).
+- Déterminisme : deux passages complets, 22 fichiers identiques (SHA-256). Durée ≈ 2,5 à 3 s par portrait, 8,6 s pour les trois.
+- Dans TouchDesigner : relecture des 12 TOP = fichiers (écart 0 en 16 bits, en 8 bits et en demi-flottant) ; composition sur blanc depuis les TOP = PNG publié (écart 0, côtés A et B) ; alpha depuis la distance lue sur le GPU : 0,016 niveau. Vérifié aussi sur la paire p04_p05.
+- Changement de paire : rechargement d'un côté ≈ 38 ms CPU (6 cartes). Au repos : 0 cuisson par trame.
+- **Tests de fumée : 22/22** (453 ms). `td_get_errors` sur `/app` : 0 erreur, 0 avertissement.
+- `.toe` enregistré (`MakePuzzle.5.toe`, 35 Ko) relu par `toeexpand` : aucune signature PNG ni EXR, seuls les chemins relatifs des cartes.
+
+### Problèmes et décisions
+- **Distance en demi-flottant (EXR) et non en PNG 16 bits entier.** La spec demande à la fois « 16 bits (±256 px) » et « alpha reconstruit à moins de 0,5 niveau » : en linéaire sur 16 bits entiers, le pas vaut 0,0078 px et l'écart atteint 0,64 niveau sur la pente de l'adoucissement. Le demi-flottant (§5.5 : données échantillonnées en 16 bits float) tient les deux : 0,016 niveau. opencv-python n'ayant pas d'écrivain EXR, le script écrit un EXR minimal (couche R, sans compression, 1,2 Mo), lu sans écart par le Movie File In TOP.
+- **Autres cartes en 16 bits fixe** (`mono16fixed`, `rgba16fixed`) plutôt qu'en 16 bits flottant : filtrables, identiques au fichier, plus précises que le demi-flottant pour des valeurs bornées.
+- **Masques MediaPipe à 768²** : la tâche de segmentation rééchantillonne elle-même sa sortie 256² à la taille de l'image (comme la V20 web, d'où un échantillonnage au pixel) ; cheveux et accessoires sont donc stockés à 768².
+- **Bande basse** : réduction 768 → 256 par moyenne 3 × 3 (le prototype utilisait le rééchantillonnage « high » de Chrome, non reproductible) ; stockée en OKLab 16 bits fixe (le prototype la rangeait en sRGB 8 bits).
+- **Paire des cartes** : `donnees` suit `morph2d.par.Paire` par expression (`parent.App.op('morph2d').Paire()[i]`). Provisoire : quand la session portera la paire, les deux COMP s'y lieront.
+- **Haut de tête coupé par le cadre (C13)** : visible dans l'alpha et la distance (contour au bord haut, car le bord compte comme fond, comme dans la V20). Non modifié : décision produit (§4.7.5).
+- Le script garde la « réconciliation » (choisir, parmi les valeurs V20, l'alpha qui redonne le pixel publié) pour une autre machine ou une autre version de MediaPipe ; elle n'a rien changé ici.
+
+### Prochaines étapes
+1. J3 : brancher ces cartes dans `morph2d` derrière des drapeaux (silhouette par distances interpolées et couleurs prolongées, deux bandes OKLab), puis calque lunettes construit à partir de `accessoires` (cœur 0,35, halo 0,05, groupes rigides).
+2. Ouvertures bouche et yeux, règle V20 des yeux, garde canonique, pose 3D, test de profondeur (inchangé depuis J2).
+3. Archives ZIP v1 (lecture stricte) et v2, avec tous les cas de refus (reste du J1).
+
+## 28/11/2026 — Jalon J3, partie géométrie (profondeur, garde canonique, pose 3D, anneau par secteurs, démarrage)
+
+Périmètre : géométrie du moteur `/app/morph2d`. La partie visuelle du J3 n'est pas dans cette passe : silhouette, deux bandes, cavité de la bouche, règle V20 des yeux, calque lunettes. Détail des mesures : `docs/qa/J3.md`.
+
+### Fait
+- **Modèle canonique officiel.**
+  - `scripts/prep/extraire_modele_canonique.py` décode `geometry_pipeline_metadata_landmarks.binarypb` du fichier officiel `face_landmarker.task` (copié dans `models/`, ignoré par Git ; SHA-256 `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`, celui de la spec §6.1).
+  - Il écrit `data/canonical_face.json` : 468 sommets, 898 triangles, base Procrustes. Ce sont des données du modèle sous Apache-2.0, pas un visage ; le fichier est crédité dans `ATTRIBUTION.md`.
+  - **Annexe A vérifiée** : 33 indices identiques, poids à 2,1e-7 près (float32).
+- **Module pur `morph_geometrie.py`**. Chaque correctif est une option, éteinte par défaut dans le module ; les drapeaux de TouchDesigner portent les valeurs de la spec.
+  - Pose rigide 3D (Procrustes pondéré, quaternion de Horn), trajet frontalisé avec slerp, profondeur des sommets et des anneaux.
+  - Garde canonique (inversions canoniques, replis séparés de l'occultation, effondrements, cadres, texture non observée), décision, score et messages en français.
+  - Anneau de tête mesuré sur l'alpha J1 (36 ou 72 rayons) et relâché par secteurs.
+  - Rampe de démarrage `t_anime`.
+  - La référence CPU `morph_reference.py` reçoit le test de profondeur et les mesures (plis, pixels d'une seule tête).
+- **TouchDesigner** (`/app/morph2d`) :
+  - page Drapeaux : `Pose`, `Profondeur`, `Gardecanonique`, `Secteurs` (activés), `Rayons` (36) ;
+  - nouvelle page Garde : 4 seuils ;
+  - GLSL MAT : attributs `Posea`/`Poseb` ; uniformes `uPoseA`/`uPoseB`/`uQuatA`/`uQuatB`/`uOptions` ; `depthtest`/`depthwriting` liés au drapeau ;
+  - vertex shader `morph2d.vert` : trajet de pose (slerp dans le shader), profondeur, anneaux derrière l'ovale ;
+  - Script SOP : 586 ou 694 points selon `Rayons`.
+- **Blocage d'une paire refusée** : l'aiguillage montre la photo 1, t = 0, et le Statut affiche « Création bloquée : conserve la photo 1 et reprends uniquement le visage 2. » avec la raison. Le Statut donne aussi le statut de la paire, son score et l'avertissement de texture non observée.
+- **Animation** : la phase ne compte qu'après la rampe ; la rampe mène exactement à A. La première pause sur A après « Lecture » est donc exacte.
+- **`DonneesExt`** : `Canon()` et `Alpha8(cle, obligatoire)`. Si la carte J1 manque, l'anneau à 36 rayons reprend l'export de la V20, qui lui est identique.
+- **Tests** : 7 tests J3, résultat **29/29**.
+  - Modèle canonique officiel.
+  - Décisions figées des 6 sens.
+  - Blocage d'une paire refusée.
+  - Extrémités du trajet de pose.
+  - Profondeur du matériau.
+  - Anneau mesuré égal à la V20, nombre de points.
+  - Première pause exacte.
+
+### Mesures (détail dans `docs/qa/J3.md`)
+- **Plis sur la joue tournée** (référence CPU, 768 px, 25/50/75 %) : p04→p05 322/1 168/1 687 → **0/0/0** ; p05→p04 et p03→p05 de même → 0 ; p03→p04 64/33/21 → 0. C'est la profondeur qui les supprime, pas la pose.
+- **Parité GPU/CPU** (sans mipmaps) : max **1**, p99 1, moyenne ≤ 0,0088, sur 4 sens × 3 positions. Configuration J2 : max 75. Seuil : 16.
+- **Garde** :
+  - le port reproduit etape0 à 1e-16 près ;
+  - p03↔p04 : bonne, 99, sans avertissement ;
+  - p03↔p05 : adaptée, 97, avertissement de texture non observée (1,3 %) ;
+  - p04↔p05 : adaptée, 96, avertissement (0,72 %).
+  C'est conforme au §4.8, dans les deux sens.
+- **Pose** : égale au prototype visibilite-pose à 3,4e-6 px près ; résidus de 0,73 à 1,12 cm ; extrémités exactes.
+- **Anneau** : le port à 36 rayons est égal à la V20 (1e-13 px). Pixels d'une seule tête (médiane de 10 à 90 %, mesure géométrique) :
+
+| Paire | 36 d'un bloc (J2) | 36 par secteurs | 72 par secteurs |
+| --- | --- | --- | --- |
+| p03→p04 | 3,02 % | 2,66 % | 2,05 % |
+| p04→p05 | 6,81 % | 6,36 % | 6,66 % |
+| p03→p05 | 4,89 % | 4,24 % | 4,90 % |
+
+  Le défaut est donc **36 par secteurs** : meilleur sur 2 paires sur 3, meilleure moyenne et meilleur pire cas.
+- **Extrémités et continuité** : extrémités exactes octet pour octet. Continuité à 0,1 % : 0,382 / 25 (p04→p05) et 0,027 / 5 (p03→p04) ; à 99,9 % : 0,161 / 26 et 0,019 / 5.
+- **Animation** : pause exacte sur A de 0,617 s juste après « Lecture », pause sur B de 0,650 s, pas maximal 0,0114.
+- **Performance** : 60 i/s ; Render TOP 0,28 ms GPU et 0,10 ms CPU. Une fois par paire : construction de 24 à 148 ms, Script SOP 17,8 ms.
+- **`.toe`** : 51 Ko, aucune donnée de visage. Deux coïncidences numériques, sans lien avec un visage, sont expliquées dans la QA.
+
+### Problèmes et décisions
+- **Statut « bonne »** : il est évalué avec les critères de l'annexe B, appliqués à la géométrie du Morphing complet. TouchDesigner n'a pas les anciens modes ni leur alignement. Même résultat que le prototype sur les 6 sens.
+- **Profondeur des anneaux** : le décalage est de 0,25 × l'écart moyen des yeux de A et B, constant par paire (le prototype prenait l'écart courant). Seul l'ordre compte, et la parité CPU/GPU est exacte.
+- **Rayons intermédiaires de l'anneau dense** : leur profondeur est la moyenne de leurs deux repères voisins sur l'ovale. C'est un choix : le prototype ne combinait pas 72 rayons et pose 3D.
+- **Seuils de la garde non recalibrés** pour le trajet de pose : les décisions des 6 sens sont inchangées (texture non observée de p03→p05 : 1,25 → 1,3 %).
+- **Fichiers réécrits par l'agent** (`MorphExt.py`, `DonneesExt.py`, `TestsExt.py`, `morph_geometrie.py`, `morph_reference.py`, shader, callbacks) : ils sont désormais en LF sans BOM. TouchDesigner les a relus sans erreur. `.gitattributes` reste conseillé.
+- **Les tests de fumée** prennent 0,7 à 0,8 s, car ils reconstruisent 6 modèles pour figer les décisions.
+
+### Prochaines étapes
+1. Partie visuelle du J3, chacune derrière son drapeau :
+   - silhouette (distances interpolées, couleurs prolongées, composite sur blanc en dernier), contre les zones de « tête fantôme » encore visibles ;
+   - deux bandes OKLab ;
+   - cavité de la bouche (variante a) ;
+   - règle V20 des yeux ;
+   - calque lunettes.
+   Remesurer ensuite les pixels d'une seule tête sur images rendues, pour trancher 36 ou 72 rayons avec la silhouette.
+2. Visibilité par source en 2D (`FIX_SOURCE_VISIBILITY_2D`), convergente vers t près des extrémités. Elle n'est pas faite.
+3. Demander à l'utilisateur (§10 q12 et q14) : avertissement de texture non observée à 0,5 %, 36 ou 72 rayons.
+
+## 28/11/2026 — Jalon J7, partie 1 (direct : repères du visage filmé, calés sur l'image)
+
+Demande de l'utilisateur : remplacer en direct le visage A (la personne devant la caméra du Mac) par A′ puis A″ (A‴ en option). Cette partie livre la chaîne des repères en direct ; la retouche R2 « sûr » viendra par-dessus (partie 2). Détail : `docs/qa/J7-direct.md`. **La caméra n'a jamais été activée** : tout a été développé et mesuré avec la source TEST (p03, p04, p05).
+
+### Fait
+- **Worker** `morphing_td/worker/` : `worker.py` (WebSocket 127.0.0.1, jeton par l'environnement, MediaPipe 1.2.3 FaceLandmarker en mode VIDEO, modèle officiel `face_landmarker.task` float16/1 vérifié par SHA-256 au démarrage et contre l'URL de Google, 478 repères + 52 blendshapes + matrice + numéro d'image, « la plus récente gagne », santé, arrêt propre, arrêt si TouchDesigner disparaît, rien sur le disque), `PROTOCOLE.md`, `requirements.txt` (21 paquets figés avec empreintes), `modeles.json`, `telecharger_modeles.py`, `test_worker.py`, venv Python 3.12 `worker/.venv` (ignoré par Git).
+- **`/app/consentement`** (`ConsentExt`) : cases de la spec §4.3, retrait, texte complet ; propriété de séance fausse au chargement.
+- **`/app/capture`** (`CaptureExt`) : Source Test | Caméra, Portrait, « Activer la caméra » ; source TEST = portrait public animé par un mouvement exact par trame, avec marqueur de trame ; Video Device In TOP `camera` à `active` en expression (Source = Caméra ET Active ET consentement de la séance), constante de repli `off` ; carré 768, réduction 384 pour l'analyse.
+- **`/app/worker_ia`** (`WorkerExt`) : lancement `Popen` (posix_spawn), WebSocket DAT client, envoi JPEG ≤ 30 Hz, réception binaire, ping, chien de garde, arrêt à la fermeture et à la réinitialisation de l'extension.
+- **`/app/reperes_direct`** (`ReperesExt`) : repères bruts et lissés (One-Euro), blendshapes, matrice ; Cache TOP `memoire` calée sur l'image des repères ; Script CHOP `points` → instances → `vue_technique`.
+- **Sauvegarde** : `AppExt.AvantSauvegarde` étendue (cases à 0 dans le fichier, table du WebSocket vidée, Script CHOP sans repère), `Demarrage()` (onStart) et `Fermeture()` (onExit) ; Execute DAT `cycle_de_vie` : start et exit activés.
+- **Tests de fumée : 35/35** (6 tests J7). `td_get_errors` sur `/app` : 0 erreur, 0 avertissement.
+
+### Mesures (source TEST, 384 px, 30 Hz)
+- Worker seul : calcul p50 7,8 ms / p95 10,3 ms ; écart aux repères figés (première image, 768) 0,4–2,1 px sur le recadrage d'origine, 2,1–3,6 px sur le portrait préparé ; refus du mauvais jeton, écoute 127.0.0.1 seulement, aucun fichier écrit, arrêts en 0,12 à 1,04 s.
+- Dans TouchDesigner : 30,0 résultats/s, latence de bout en bout p50 16,8–19,9 ms (**1 à 2 trames**) ; calage Cache TOP exact sur 240/240 trames ; écart à la vérité (brut, calé, en mouvement, p50) 2,9 / 3,8 / 5,5 px (p03 / p04 / p05), non calé + 0,5 à 1,3 px ; 60 i/s, intervalle max 17,9 ms ; envoi `saveByteArray` 3,3–6,6 ms sur le fil principal (une trame sur deux) ; redémarrage par le chien de garde : prêt en 750 ms.
+- `.toe` (`MakePuzzle.7.toe`, 68 Ko) relu par `toeexpand` : aucun repère (Script CHOP à 1 point hors champ), table du WebSocket vide, cases à 0, caméra en expression.
+
+### Problèmes et décisions
+- Une expression qui appelle une méthode n'est réévaluée que si une dépendance visible change : l'index de la Cache TOP reçoit `absTime.frame` en argument (sans cela, image en avance de 3–4 trames, mesuré).
+- `int(par)` sur un menu donne l'index ; une Null TOP ignore la résolution personnalisée (réduction par une Resolution TOP).
+- Lissage One-Euro : sur la source TEST, sans bruit, il ajoute 0,1–0,6 px de retard ; son réglage se fera sur une vraie caméra.
+- Le worker démarre à la demande (case « Worker actif » ou bouton Démarrer), pas à l'ouverture.
+
+### Prochaines étapes
+1. Partie 2 : R2 « sûr » en GLSL sur l'image calée (A′ s = 1, A″ s = 2, A‴ s = 3 saturé), étiquette « Image modifiée par IA ».
+2. Envoi par lecture différée (`numpyArray(delayed=True)`) pour descendre sous 1 ms sur le fil principal.
+3. Essai par l'utilisateur avec sa caméra (protocole dans `docs/qa/J7-direct.md`), réglage du lissage.
+
+## 28/11/2026 — Jalon J7, partie 2 (direct : remplacement de A par A′ puis A″, A‴ en option)
+
+Demande de l'utilisateur : remplacer en direct le visage A (la personne devant la caméra du Mac) par A′ puis A″ (A‴ en option). Recette R2 « sûr » (spec §4.13, annexe E.4) sur le GPU, appliquée à chaque image calée sur ses repères. Détail : `docs/qa/J7-direct.md` (partie 2). **La caméra n'a jamais été activée** : tout a été développé et mesuré avec la source TEST (p03, p04, p05).
+
+### Fait
+- **`/app/mode2_embellir`** (`Mode2Ext`, raccourci `Embellir`) :
+  - chaîne GPU de gauche à droite : `entree` (image calée de `reperes_direct/memoire`) → `masques` (peau, blanc de l'œil, iris, par distance signée aux contours des repères puis Φ(d/σ), équivalent du flou gaussien de la recette) → `lab` (CIELab flottant) → `lab_reduit` (moyenne 2 × 2) → `flou_h` / `flou_v` (σ2 = 5,5 k et σ3 = 22 k, k = W/400, à demi-résolution) → `iris_moyenne` (réduction parallèle 2 × 64) → `retouche` (séparation de fréquences à seuillage doux, teint sans éclaircir, plancher de chroma par pixel, sclère et iris) → `deformation` (6 bosses gaussiennes, Lanczos-3) → `aiguillage` (s = 0 ou pas de visage : entrée exacte) → `rendu` (sans étiquette, jamais en miroir) → `miroir` (affichage, caméra seulement) → étiquette → `sortie` ;
+  - Script CHOP `points` (478 repères, y vers le haut), `reglages` (force, gains, portes des yeux, W, σ, boîte), `bosses` (12 échantillons) : zéros pendant l'enregistrement ;
+  - paramètres : page Mode 2 (`Lecture`, `Force`, `Etapes` A′ / A″ / A‴ défaut A″, `Vitesse`, `Transition`, `Pause`, `Retour`, `Miroir`) ; page Retouche (`Peau`, `Teint`, `Yeux`, `Detente`, `Sourcils` éteint, `Plancher`, `Coring`, `Chroma`, `Lissagegains`, `Seuildeplacement`, `Rayonmax`, `Reduction`) ;
+  - cycle animé A → A′ → A″ (→ A‴) → retour à A, pause exacte sur chaque étape, reprise sans saut (`suivi_lecture`) ;
+  - étiquette « Image modifiée par IA » + ligne d'étape (« A′ · retouche légère (peau, yeux, détente) · non réelle »), visible dès que s > 0 et en permanence pendant l'animation (§4.16).
+- **Module pur** `scripts/lib/embellir_direct.py` (cycle, gains saturants g(s) = G·(1 − (1 − k1/G)^s), bosses, champ, contrôle des interdits, étiquette), partagé par l'extension et les tests.
+- **`/app/ecran_direct`** (`EcranDirectExt`, raccourci `Ecran`) : écran de présentation 1280 × 720, image plein cadre et ligne d'état (étape, visage suivi, i/s, worker, source) ; paramètre `Vue` (Direct, Repères en direct, Écran technique J0/J1). Cible de la fenêtre Perform (`/perform` → `app/ecran_direct`).
+- `ReperesExt.Fige()` retient aussi les blendshapes de l'image affichée (`BlendshapesAffiches`).
+- **Tests de fumée : 42/42** (7 nouveaux : structure du mode 2, s = 0 exact, cycle et saturation, étiquette, interdits yeux/mâchoire à s = 3, sauvegarde sans visage, cible Perform). `td_get_errors` sur `/app` : 0 erreur.
+- Projet enregistré par `safe_save` : `MakePuzzle.8.toe` (92 Ko), relu par `toeexpand` : Script CHOP du mode 2 à zéro, aucun verrou, aucune image ; puis `MakePuzzle.9.toe` (étiquette « aucun visage suivi · image réelle » quand aucun visage n'est suivi).
+
+### Mesures (source TEST, captures natives 768, `docs/captures/direct/`, locales)
+- **s = 0** : sortie identique à l'entrée au bit près (3 portraits, 2 séries) ; **hors du visage** : 0 pixel modifié, à toutes les forces.
+- **Identité** (glintr100, hors produit) cos(A′, A) / cos(A″, A) / cos(A‴, A) : p03 0,997 / 0,994 / 0,993 ; p04 0,980 / 0,965 / 0,957 ; p05 0,987 / 0,978 / 0,974 (budget ≥ 0,95).
+- **Teint** (retouche seule, masque peau) : ΔL* de −0,07 à −0,40 (aucun éclaircissement, |ΔL*| ≤ 0,5) ; ΔC* de −0,07 à −0,17 (≥ −1).
+- **Texture** (énergie fine < σ1, rapport à A, masque peau) : 0,97 à 0,99 (retouche seule) ; bande moyenne des joues 0,65 à 0,98 (saturante).
+- **Déformation** : 5,4 / 7,9 / 8,9 px au plus (p04, A′ / A″ / A‴), 0 sur p03 (rit déjà) ; yeux 0,000 px de dilatation, mâchoire ≤ 0,014 px rentrée ; monture de p04 : 0,62 / 0,89 / 1,01 px (recette d'origine : 1,68 / 2,43 / 2,76).
+- **Performance** (600 trames, cycle animé, source en mouvement, worker actif) : 60,0 i/s ; intervalle p50 16,6 ms, p95 20,3 ms, max 21 ms ; GPU du mode 2 p50 3,1 ms, p95 5,9 ms ; Python 0,29 ms.
+
+### Problèmes et décisions
+- Écarts à la recette, chacun mesuré : bosse des pommettes à portée courte vers le haut (0,035 W) pour ne pas cintrer une monture ni soulever la paupière ; sourcils en option, éteints par défaut, à portée courte vers le bas (0,02 W) — à 0,06 W ils ouvraient l'œil de 0,38 px à s = 3 (test) ; déplacement éteint au bord de l'ovale (silhouette et fond exacts) ; rééchantillonnage Lanczos-3 (grain des joues 0,90 au lieu de 0,65 en bicubique) ; grands flous à demi-résolution (60 i/s au lieu de 32).
+- « Plus heureux » : faible bouche fermée, présenté comme « détente » ; « plus jeune » : texture seulement (R2 ne rajeunit pas les traits). Non validé visuellement par des personnes (§8.3).
+- Non fait : comparaison s = 2 depuis A contre R2(R2(A)) (§4.13) ; âge déclaré obligatoire du Mode 2 (§4.3) ; marquage des exports ; essai sur un vrai visage (caméra jamais activée).
+
+### Prochaines étapes
+1. Essai par l'utilisateur avec sa caméra (protocole dans `docs/qa/J7-direct.md`).
+2. Âge déclaré dans le consentement du Mode 2 ; comparaison s = 2 / R2(R2(A)) ; validation par plusieurs personnes.
+3. Envoi au worker par lecture différée ; externaliser `mode2_embellir` et `ecran_direct` en .tox.
+
+## 28/11/2026 — Vérification mode 2 en direct (adverse)
+
+Vérification indépendante de J7 (parties 1 et 2) et rapide de J1/J3, source TEST seulement (p03, p04, p05 en mouvement). **La caméra n'a jamais été activée** ; aucune image ni aucun repère d'un visage privé n'a été lu. Détail et chiffres : `docs/qa/J7-direct.md`, section « Vérification adverse ».
+
+### Ce qui tient (mesuré)
+- Confidentialité : caméra en expression liée au consentement de la séance (évaluée à faux), worker sur `127.0.0.1` seulement, aucun fichier écrit (worker, TouchDesigner, TMPDIR), arrêts propres (shutdown, SIGTERM, parent disparu en 0,11 s), `.toe` enregistré worker actif relu par `toeexpand` sans aucune donnée de visage, aucun p01/p02.
+- Mode 2 : s = 0 exact au bit près en mouvement (3/3) ; ΔL* peau −0,06 à −0,45 (aucun éclaircissement), ΔC* ≥ −0,19 ; texture fine 0,96–0,99 ; déformation max 8,6 px (p04, A‴), yeux et mâchoire 0,00 px ; identité SFace ≥ 0,982, glintr100 ≥ 0,954 ; aucun NaN ni erreur aux limites des paramètres ; 60 i/s.
+- J1/J3 : tests de fumée verts ; extrémités du morph exactes octet pour octet (RGBA) sur p03→p04 et p04→p05 (T = 0 et 1) ; plis p04→p05 (référence CPU, 25/50/75 %) : 322/1 168/1 687 en configuration J2, **0/0/0** avec pose + profondeur (défaut).
+
+### Corrigé pendant la vérification
+1. Calage de la Cache TOP faux d'une image quand une trame saute (6 % des trames avec le mode 2) → historique des trames calculées dans `ReperesExt` ; 580/580 ensuite.
+2. Repères périmés gardés « présents » pendant un redémarrage du worker (44 trames, 20,8 px d'écart) → au-delà de 15 trames sans résultat, image exacte et étiquette « aucun visage suivi ».
+3. « Worker actif » enregistré à 1 si l'on sauvegarde pendant une séance → écrit à 0, sans arrêter le worker.
+4. Coupures du filtre One-Euro non bornées (0 figeait les repères ou levait ZeroDivisionError) → bornes ≥ 0,05 Hz ; qualité JPEG bornée.
+5. Tests de fumée : **43/43** (1 nouveau, 1 étendu). Doc utilisateur complétée (fenêtre d'autorisation macOS, sens de l'étiquette, format de la caméra, arrêt).
+6. Projet enregistré par `safe_save` worker actif : `MakePuzzle.11.toe` (93 Ko), relu par `toeexpand` : « Worker actif », cases de consentement et « Activer la caméra » à 0, Script CHOP à zéro, aucune image ni aucun tableau de nombres hors du code ; le worker a continué pendant l'enregistrement, puis a été arrêté.
+
+### Reste ouvert
+- Essai sur un vrai visage (protocole de `docs/qa/J7-direct.md`), format de la caméra (1280 × 720 en Non-Commercial) non réglé.
+- Deux personnes dans le cadre : une seule est retouchée. Visage qui sort du cadre : quelques trames isolées aux repères faux (jusqu'à 436 px).
+- « A″ » rendu « A" » par la police de l'étiquette ; détente qui soulève toute la bouche ; non validé visuellement (§8.3).
+- Âge déclaré (§4.3), comparaison s = 2 / R2(R2(A)), jugement en aveugle : inchangés.
