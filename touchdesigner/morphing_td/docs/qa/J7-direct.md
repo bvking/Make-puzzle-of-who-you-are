@@ -144,7 +144,7 @@ Recette R2 « sûr » (spec §4.13, annexe E.4, vérification `verif-embellir`) 
 Vous êtes la seule personne à voir l'image de la caméra : ne faites ni capture d'écran, ni enregistrement, ni partage. Tout reste sur ce Mac ; rien n'est écrit sur le disque.
 1. Ouvrez `~/Desktop/MakePuzzle.toe` dans TouchDesigner 2025.33230. À l'ouverture, la caméra est coupée, les deux cases de consentement sont décochées et le worker est arrêté (il ne démarre qu'à la demande).
 2. **Sans caméra d'abord** : dans `/app/worker_ia`, cochez « Worker actif » (l'état passe à « prêt » en 1 s environ). Appuyez sur F1 (vue Perform) ou ouvrez le viewer de `/app/ecran_direct` : le portrait de test bouge et passe de A à A′ puis A″ et revient à A, avec l'étiquette « Image modifiée par IA » et la ligne d'état. Échap quitte la vue Perform.
-3. **Consentement** : la personne filmée lit `/app/consentement/texte_consentement` puis coche elle-même, dans `/app/consentement`, « J'accepte que mon visage soit capté et transformé sur cet ordinateur » et « Je confirme être majeur(e) ». Sans ces deux cases, la caméra ne peut pas s'ouvrir, même si « Activer la caméra » est cochée (écran gris neutre à la place).
+3. **Consentement** : la personne filmée lit `/app/consentement/texte_consentement` puis coche elle-même, dans `/app/consentement`, « J'accepte que mon visage soit capté et transformé sur cet ordinateur » et « Je confirme être majeur(e) ». Sans ces deux cases, la caméra ne peut pas s'ouvrir, même si « Activer la caméra » est cochée (écran gris neutre à la place). **Depuis J8**, elle saisit aussi son âge dans « Âge déclaré » (18 ans ou plus) : sans âge, le mode 2 montre l'image réelle avec « âge déclaré requis · image réelle ». L'âge n'est jamais enregistré ni estimé ; « Retirer mon consentement » l'efface.
 4. **Caméra** : dans `/app/capture`, Source = Caméra, puis cochez « Activer la caméra ».
    - La première fois, macOS affiche « “TouchDesigner” souhaite accéder à la caméra » : cliquez sur « Autoriser ». Le voyant vert de la caméra s'allume.
    - En cas de refus (ou si l'image reste grise ou noire) : Réglages Système › Confidentialité et sécurité › Caméra, activez TouchDesigner, puis quittez et relancez TouchDesigner (macOS n'applique l'autorisation qu'au redémarrage), et refaites les étapes 2 à 4.
@@ -158,11 +158,20 @@ Vous êtes la seule personne à voir l'image de la caméra : ne faites ni captur
    - les yeux ne sont pas agrandis ; pendant un clignement, le blanc de l'œil ne clignote pas ;
    - les commissures montent un peu (« détente »), sans grimace ; si vous souriez déjà, rien ne bouge ;
    - avec des lunettes, la monture reste droite ;
-   - quand vous sortez du cadre ou qu'une deuxième personne entre : la ligne d'état et l'étiquette (une seule personne est retouchée, celle que le worker suit) ;
+   - quand vous sortez du cadre ou qu'une deuxième personne entre : depuis J8, la retouche est suspendue (image réelle) et l'étiquette le dit (« visage au bord du cadre · retouche suspendue · image réelle », « plusieurs visages · retouche suspendue · image réelle ») ; elle reprend environ une demi-seconde après votre retour seul dans le cadre ;
    - fluidité : la ligne d'état indique les i/s (≥ 30 attendu, 60 visé).
 9. **Réglages utiles** (page Retouche de `/app/mode2_embellir`) : Peau, Teint, Yeux, Détente (0 à 1), Sourcils (éteint : peut cintrer une monture) ; tremblement : page Lissage de `/app/reperes_direct` (coupure plus basse = moins de tremblement mais plus de retard ; en mouvement rapide, le lissage ajoute 3 à 5 px de retard sur la source TEST).
 10. **Arrêt** : « Retirer mon consentement » (page Consentement de `/app/consentement`) coupe la caméra, décoche les cases et efface les repères en mémoire ; décocher « Activer la caméra » coupe aussi la caméra ; décocher « Worker actif » arrête le worker ; fermer TouchDesigner arrête le worker. Rien n'est enregistré : à la sauvegarde du projet, les cases, « Activer la caméra » et « Worker actif » sont écrites à 0.
-11. Facultatif, sans caméra : `op('/app/tests').Lancer()` doit rendre 43/43.
+11. Facultatif, sans caméra : `op('/app/tests').Lancer()` doit rendre 66/66 (depuis la revue de code J8 ; 59/59 après la vérification adverse, 58/58 après J8 FRAN, 50/50 avant, 43/43 en J7). Les tests retirent le consentement : depuis la revue de code, ils sont **refusés** (« refusé : … ») tant que la source est Caméra, que la caméra est active, que le consentement de la séance est donné ou qu'une case est cochée ; retirez d'abord votre consentement et repassez en source TEST. Corrections J8 : `docs/qa/J8-corrections.md`.
+12. **Rajeunissement avancé (FRAN, option, désactivée par défaut)** — détail : `docs/qa/J8-fran.md`.
+    - Lisez l'avertissement (page « Rajeunissement » de `/app/mode2_embellir`, ou le texte `avertissement_fran`) : méthode brevetée hors de France, modèle appris sur des photos Flickr non commerciales, **usage privé et local uniquement**, rien n'est enregistré.
+    - Cochez « Rajeunissement avancé (ordinateur) » puis la case « J'ai lu l'avertissement… ». L'état passe à « chargement du modèle… (≈ 8 s) », puis indique ce qui manque. Votre âge déclaré doit être de **21 à 100 ans** (jamais estimé). Un refus reste affiché 5 s.
+    - Regardez la caméra **de face, visage au repos** (sans sourire ni grimace), seul dans le cadre, puis appuyez sur « Calculer (regardez la caméra de face) ». L'image affichée est figée en mémoire ; le calcul dure ≈ 13 s (« calcul en cours… ») pendant que l'image continue en direct. Ensuite : « prêt −5 / −10 ans ». Vous pouvez bouger.
+    - Le cycle montre A′ avec « rajeunissement avancé −5 ans » et A″ avec « −10 ans » sur la deuxième ligne de l'étiquette (jamais plus de −10 ans, même à A‴).
+    - **À me décrire, sans capture** : un bord visible autour du visage ? des lignes claires ou une peau « collée » quand vous souriez, tournez la tête ou ouvrez la bouche ? la peau plus claire ? la fluidité pendant le calcul ?
+    - Effacement : « Effacer le rajeunissement », décocher l'option, « Retirer mon consentement », changer de source, sortir du cadre (dès que le visage n'est plus suivi : « Δ effacé : suivi du visage interrompu », pour qu'il ne soit jamais posé sur une autre personne), une deuxième personne, changer l'âge : tout est effacé. Après un effacement, refigez votre visage (« Calculer »). Rien n'est écrit, sauf le modèle compilé dans `~/Library/Caches/MakePuzzle/coreml` (et le cache CoreML de macOS).
+    - Réglage possible (page « Worker FRAN » de `/app/mode2_embellir/fran`) : « Exécution » = « CoreML CPU + GPU » calcule en ≈ 5 s mais l'image saccade pendant ≈ 3 s.
+    - Sans caméra : `op('/app/tests').LancerFran()` (≈ 1 min, portrait p05) doit rendre 4/4 dans `ResumeFran`.
 
 ---
 
@@ -201,6 +210,7 @@ Vérification indépendante dans l'instance ouverte (2025.33230), source TEST se
 - Aucun halo, aucune forme grotesque, dents de p03 intactes, yeux fermés de p05 intacts, grain et grains de beauté conservés. **Non validé visuellement** au sens du §8.3 (un seul observateur).
 
 ## Reste à faire ou à décider
+(Mise à jour J8 : âge déclaré, plusieurs visages, visage au bord du cadre, signe « ″ », détente et comparaison s = 2 / R2(R2(A)) sont traités dans `docs/qa/J8-corrections.md`.)
 - Essai sur un vrai visage par l'utilisateur (protocole ci-dessus), dont la question du format de la caméra (1280 × 720 en licence Non-Commercial).
 - Âge déclaré obligatoire (§4.3), comparaison s = 2 contre R2(R2(A)) (§4.13), jugement en aveugle (§8.3).
 - Deux personnes dans le cadre : une seule est retouchée ; à refuser ou à signaler (§4.4 : le scan refuse plusieurs visages).

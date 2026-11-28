@@ -20,6 +20,24 @@ que des zéros. Rien n'est écrit sur le disque.
 Force s : s = 0 image exacte, 1 → A′, 2 → A″, 3 → A‴ (si Étapes = A‴). Gains saturants (module
 embellir_direct) : A‴ reste borné (jamais de peau cireuse). « Plus heureux » n'est pas atteint par
 une retouche bouche fermée (vérifié) : la déformation est présentée honnêtement comme « détente ».
+
+Retouche posée seulement si (J8) :
+  - autorisation (consentement.AutoriseMode2) : source TEST, ou caméra avec consentement de la séance
+    et âge déclaré ≥ 18 ; sinon « âge déclaré requis · image réelle » ;
+  - garde des repères (reperes_direct, module garde_reperes) : un seul visage, pas au bord du cadre,
+    assez grand, repères cohérents ; sinon « plusieurs visages · retouche suspendue · image réelle »,
+    « visage au bord du cadre · retouche suspendue · image réelle »… ;
+  - un visage suivi et s > 0.
+Suspension (attribut) : '' ou la raison (clé de embellir_direct.SUSPENSIONS). Police (propriété
+dépendable) : police de l'étiquette choisie parmi celles qui ont ′ ″ ‴ (repli : Roboto, puis ASCII).
+
+Rajeunissement avancé FRAN (J8, option désactivée par défaut, sous-COMP « fran », FranExt) : ordre FRAN
+puis R2. Le Δ figé est transporté sur l'image calée (fran/sortie), et c'est cette image qui entre dans la
+retouche R2 (Switch TOP « entree_r2 ») ; l'aiguillage (s = 0, pas de visage, suspension) reprend toujours
+l'entrée EXACTE. Reglages() demande à FranExt.Poids les poids de la trame (w1, w2 selon s, gain du direct)
+et ajoute « rajeunissement avancé −N ans » à la deuxième ligne de l'étiquette quand il est posé. La page
+« Rajeunissement » (Franactive, Franacquitte, Francalculer, Franeffacer, Franetat) est écrite désactivée
+dans le .toe (AvantSauvegarde / ApresSauvegarde, appelés par AppExt).
 """
 import math
 
@@ -38,10 +56,24 @@ class Mode2Ext:
 		TDF.createProperty(self, 'Etiquette', value='', dependable=True, readOnly=False)
 		TDF.createProperty(self, 'Etape', value='A', dependable=True, readOnly=False)
 		TDF.createProperty(self, 'Visible', value=False, dependable=True, readOnly=False)
+		# Police de l'étiquette (et de la ligne d'état de ecran_direct) : première police disponible qui
+		# a les signes ′ ″ ‴ (vérifié aux pixels, J8) ; sinon repli ASCII du texte.
+		# La police est écrite comme constante (un menu de police lié par expression peut retomber en
+		# silence sur une autre police au rendu) ; elle est choisie de nouveau à chaque démarrage.
+		et = self.ownerComp.op('etiquette')
+		police, subst = self.Lib().choisir_police(list(et.par.font.menuNames), et.par.font.eval())
+		TDF.createProperty(self, 'Police', value=police, dependable=True, readOnly=False)
+		self.Substitutions = subst
+		if et.par.font.eval() != police or et.par.font.mode != ParMode.CONSTANT:
+			et.par.font = police
 		self.Purge()
 
 	def Lib(self):
 		return self.ownerComp.op('embellir_direct').module
+
+	def TexteAffichable(self, texte):
+		"""Texte avec les signes que la police choisie n'a pas remplacés (repli propre)."""
+		return self.Lib().adapter_texte(texte, self.Substitutions)
 
 	def Purge(self):
 		"""Oublie l'état (phase, lissages, derniers réglages). Aucune donnée de visage conservée."""
@@ -54,6 +86,10 @@ class Mode2Ext:
 		self.S = 0.0
 		self.Monte = True
 		self.Present = False
+		self.Suspension = ''      # raison de l'image exacte malgré s > 0 (autorisation ou garde), '' sinon
+		self.NbVisages = 0
+		self._fran = None         # poids FRAN de la trame (FranExt.Poids), aucune coordonnée
+		self._sauve_fran = None
 
 	# -- réglages de la trame (appelé par le Script CHOP « reglages », une fois par trame) ---------
 	def _nb_etapes(self):
@@ -94,11 +130,23 @@ class Mode2Ext:
 			self.Monte = True
 		self.S = s
 
-		rep = self.ownerComp.parent().op('reperes_direct').ext.ReperesExt
+		app = self.ownerComp.parent()
+		rep = app.op('reperes_direct').ext.ReperesExt
 		lm = rep.Affiche
 		self.Present = bool(rep.Present) and lm is not None and rep.ImageAffichee >= 0
-		if not self.Present:
-			self._lisse = {}            # visage perdu : un nouveau visage repart sans mémoire
+		self.NbVisages = int(rep.NbVisagesAffiches) if self.Present else 0
+		# Autorisation (J8) : caméra → consentement de la séance et âge déclaré ≥ 18 ; source TEST : libre.
+		autorise, raison_aut = app.op('consentement').ext.ConsentExt.AutoriseMode2(not app.op('capture').EstTest())
+		# Garde des repères (J8) : verdict de la garde pour l'image affichée.
+		fiable = bool(rep.FiableAffiche)
+		if not autorise:
+			self.Suspension = raison_aut
+		elif self.Present and not fiable:
+			self.Suspension = rep.RaisonAffichee
+		else:
+			self.Suspension = ''
+		if not self.Present or not fiable:
+			self._lisse = {}            # visage perdu ou refusé : un visage repris repart sans mémoire
 		bs = getattr(rep, 'BlendshapesAffiches', None) or rep.Blendshapes or {}
 		tau = float(p.Lissagegains.eval())
 		sourire = self._lisser('sourire', 0.5 * (bs.get('mouthSmileLeft', 0.0) + bs.get('mouthSmileRight', 0.0)), dt, tau)
@@ -109,7 +157,7 @@ class Mode2Ext:
 
 		g = lib.gains(s, {'peau': p.Peau.eval(), 'teint': p.Teint.eval(), 'yeux': p.Yeux.eval(),
 			'detente': p.Detente.eval(), 'sourcils': p.Sourcils.eval()})
-		actif = self.Present and s > 1e-4
+		actif = self.Present and autorise and fiable and s > 1e-4
 		vals = {'s': s, 'actif': 1.0 if actif else 0.0, 'present': 1.0 if self.Present else 0.0,
 			'g_peau': g['peau'], 'g_teint': g['teint'], 'g_yeux': g['yeux'],
 			'g_detente': g['detente'], 'g_sourcils': g['sourcils'],
@@ -126,12 +174,16 @@ class Mode2Ext:
 			x0, y0, x1, y1 = lib.boite(lm, W, self.COTE, 4.0 * 0.02 * W + 3.0)
 			vals.update({'xmin': x0, 'ymin': y0, 'xmax': x1, 'ymax': y1})
 			if actif:
-				items = lib.bosses_haut(lib.bosses(lm, sourire, g['detente'], g['sourcils']), self.COTE)
+				items = lib.bosses_haut(lib.bosses(lm, sourire, g['detente'], g['sourcils'],
+					float(p.Detenteinterieur.eval())), self.COTE)
 		self._bosses = items
 		self._vals = vals
+		# Rajeunissement avancé FRAN (J8) : posé seulement si la retouche l'est (actif) et si FranExt a un Δ.
+		self._fran = self.ownerComp.op('fran').ext.FranExt.Poids(trame, s, actif)
+		ans = self._fran['ans'] if self._fran['actif'] > 0.5 else None
 
 		visible = lib.etiquette_visible(s, lecture)
-		texte = lib.etiquette(s, lecture, self.Monte, self.Present)
+		texte = self.TexteAffichable(lib.etiquette(s, lecture, self.Monte, self.Present, self.Suspension, ans))
 		nom = lib.etape(s, self.Monte)
 		if texte != self.Etiquette:
 			self.Etiquette = texte
@@ -146,16 +198,66 @@ class Mode2Ext:
 		v = dict(self.Reglages(int(absTime.frame)))
 		return {k: 0.0 for k in v}
 
+	def ReglagesFran(self, trame):
+		"""Poids FRAN de la trame (Script CHOP fran/reglages) : calculés avec ceux de la retouche."""
+		self.Reglages(trame)
+		return dict(self._fran)
+
+	# -- rajeunissement avancé : effacement et sauvegarde (J8) ------------------------------------------
+	def EffacerRajeunissement(self, raison='effacé'):
+		"""Efface tout de suite les Δ FRAN et l'image figée (changement de source, etc.)."""
+		self.ownerComp.op('fran').ext.FranExt.Effacer(raison)
+
+	def RetraitConsentement(self):
+		"""Retrait du consentement : Δ effacés, worker FRAN arrêté, acquittement à refaire."""
+		fran = self.ownerComp.op('fran').ext.FranExt
+		fran.Arrete('retrait du consentement')
+		self.ownerComp.par.Franacquitte = False
+
+	def AvantSauvegarde(self):
+		"""L'option et l'acquittement sont enregistrés à 0, l'état « désactivé » ; la séance continue."""
+		p = self.ownerComp.par
+		fran = self.ownerComp.op('fran').ext.FranExt
+		fran.AvantSauvegarde()
+		self._sauve_fran = (bool(p.Franactive.eval()), bool(p.Franacquitte.eval()), p.Franetat.eval())
+		p.Franactive = False
+		p.Franacquitte = False
+		p.Franetat = 'désactivé'
+
+	def ApresSauvegarde(self):
+		p = self.ownerComp.par
+		if self._sauve_fran is not None:
+			p.Franactive, p.Franacquitte, p.Franetat = self._sauve_fran
+			self._sauve_fran = None
+		self.ownerComp.op('fran').ext.FranExt.ApresSauvegarde()
+
 	def Bosses(self, trame):
 		"""12 échantillons (cx, cy, vx, vy) : [2i] = centre et vecteur, [2i+1] = (σ latéral, σ vers
-		le haut, σ vers le bas, 0) ; pixels, y vers le haut."""
+		le haut, σ vers le bas, σ latéral côté intérieur ou 0) ; pixels, y vers le haut."""
 		self.Reglages(trame)
 		out = np.zeros((12, 4), np.float64)
 		for i, (c, v, s) in enumerate(self._bosses or []):
 			out[2 * i, :2] = c
 			out[2 * i, 2:] = v
-			out[2 * i + 1, :3] = s
+			s = np.atleast_1d(np.asarray(s, np.float64))[:4]
+			out[2 * i + 1, :len(s)] = s
 		return out
+
+	def EtatVisage(self):
+		"""Court texte d'état pour la ligne d'état de ecran_direct (aucune donnée de la personne)."""
+		lib = self.Lib()
+		if self.Suspension in lib.AUTORISATION:
+			return 'mode 2 en pause : %s' % ('consentement et âge déclaré requis'
+				if self.Suspension == 'consentement' else 'âge déclaré requis (18 ans ou plus)')
+		if not self.Present:
+			return 'aucun visage'
+		if self.Suspension == 'plusieurs visages':
+			return 'plusieurs visages (%d) : retouche suspendue' % max(self.NbVisages, 2)
+		if self.Suspension:
+			return '%s : retouche suspendue' % lib.SUSPENSIONS.get(self.Suspension, self.Suspension).split(' · ')[0]
+		if self._fran and self._fran.get('actif', 0.0) > 0.5:
+			return 'visage suivi · rajeunissement −%d ans' % int(round(self._fran['ans']))
+		return 'visage suivi'
 
 	def PointsHaut(self):
 		"""Repères affichés (478 × 2, pixels, y vers le HAUT) ou None."""
@@ -181,7 +283,7 @@ class Mode2Ext:
 			p.Force = round(float(self.S), 4)
 
 	def Statut(self):
-		return '%s · s = %.2f' % (self.Etape, self.S)
+		return self.TexteAffichable('%s · s = %.2f' % (self.Etape, self.S))
 
 	# -- mesures (source TEST uniquement) -------------------------------------------------------------
 	def ControleInterdits(self):

@@ -21,6 +21,10 @@ def onValueChange(par: Par, prev: Any):
 		if ext.EnSauvegarde:        # case mise à 0 le temps d'enregistrer le .toe : séance inchangée
 			return
 		ext.Demarre() if par.eval() else ext.Arrete()
+	elif par.name == 'Visages':
+		ext = me.parent().ext.WorkerExt
+		if ext.Vivant():            # num_faces se fixe au lancement : le worker en cours redémarre
+			ext.Redemarre()
 	return
 
 def onValuesChanged(changes: List[ParChange]):

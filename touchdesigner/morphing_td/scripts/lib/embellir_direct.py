@@ -9,10 +9,14 @@ Recette R2 « sûr » (spec §4.13 et annexe E.4, vérification verif-embellir) 
   - chaque composante a un gain SATURANT g(s) = G·(1 − (1 − k1/G)^s) : g(0) = 0, g(1) = k1 (le pas
     vérifié, k ≤ 0,5 pour la peau), g croissant et borné par G < 1 (jamais de peau cireuse) ;
   - déformation = somme de « bosses » gaussiennes guidées par les repères : commissures (61, 291)
-    +1,1 % W vers le haut et +0,5 % W vers l'extérieur (σ = 0,25 × largeur de bouche), pommettes
-    (205, 425) +0,6 % W (σ = 0,10 W), têtes de sourcils (55, 65, 107 / 285, 295, 336) +0,8 % W
-    vers le haut et +0,5 % W vers l'extérieur (σ = 0,06 W) ; atténuée si le sujet sourit déjà.
+    +1,1 % W vers le haut et +0,5 % W vers l'extérieur (σ = 0,25 × largeur de bouche, mais portée
+    courte vers le centre de la bouche, J8), pommettes (205, 425) +0,6 % W (σ = 0,10 W), têtes de
+    sourcils (55, 65, 107 / 285, 295, 336) +0,8 % W vers le haut et +0,5 % W vers l'extérieur
+    (σ = 0,06 W) ; atténuée si le sujet sourit déjà.
     AUCUN agrandissement des yeux, AUCUN amincissement de la mâchoire (interdits, §4.13 et §7.4).
+  - étiquette (§4.16) : deux lignes ; la deuxième dit aussi pourquoi l'image n'est pas retouchée
+    (âge déclaré requis, plusieurs visages, visage au bord du cadre…, J8) ; police choisie parmi
+    des polices qui ont les signes ′ ″ ‴ et →, avec repli (J8).
 """
 import math
 
@@ -115,14 +119,42 @@ def etape(s, monte=True):
 	return '%s → %s' % (NOMS[min(k + 1, 3)], NOMS[0])
 
 
-def etiquette(s, lecture, monte=True, present=True):
+# Retouche suspendue (J8) : raison → deuxième ligne de l'étiquette. Autorisation (caméra) : 'consentement',
+# 'âge' (ConsentExt.RegleMode2) ; garde des repères (garde_reperes.Garde) : les autres.
+SUSPENSIONS = {
+	'consentement': 'consentement et âge déclaré requis · image réelle',
+	'âge': 'âge déclaré requis · image réelle',
+	'plusieurs visages': 'plusieurs visages · retouche suspendue · image réelle',
+	'visage trop petit': 'visage trop petit · retouche suspendue · image réelle',
+	'bord du cadre': 'visage au bord du cadre · retouche suspendue · image réelle',
+	'tête trop inclinée': 'tête trop inclinée · retouche suspendue · image réelle',
+	'saut': 'repères instables · retouche suspendue · image réelle',
+	'reprise': 'repères instables · retouche suspendue · image réelle',
+}
+AUTORISATION = ('consentement', 'âge')
+
+
+def etiquette(s, lecture, monte=True, present=True, suspension='', fran_ans=None):
 	"""Étiquette visible (spec §4.16, art. 50) : deux lignes, aucune donnée de la personne.
-	Sans visage suivi, l'image n'est pas retouchée : la deuxième ligne le dit."""
+	Sans visage suivi, ou retouche suspendue (suspension : raison de l'autorisation ou de la garde),
+	l'image n'est pas retouchée : la deuxième ligne le dit. fran_ans (J8) : années retirées par le
+	rajeunissement avancé FRAN quand il est posé sur cette image (« rajeunissement avancé −5 ans »)."""
 	nom = etape(s, monte)
-	if not present:
+	if suspension in AUTORISATION:
+		ligne2 = SUSPENSIONS[suspension]
+	elif not present:
 		ligne2 = 'aucun visage suivi · image réelle'
+	elif suspension:
+		ligne2 = SUSPENSIONS.get(suspension, '%s · retouche suspendue · image réelle' % suspension)
 	elif s <= 1e-4:
 		ligne2 = 'A · image réelle' + (' (pause du cycle)' if lecture else '')
+	elif fran_ans:
+		# Largeur mesurée à la taille 18 (Lucida Grande) : « A″ · retouche · rajeunissement avancé −10 ans ·
+		# non réelle » s'arrête à x = 702 sur 768 ; la transition ne dit pas « en cours » (x = 763, trop juste).
+		if abs(s - round(s)) < 1e-4:
+			ligne2 = '%s · retouche · rajeunissement avancé −%d ans · non réelle' % (nom, int(round(fran_ans)))
+		else:
+			ligne2 = '%s · rajeunissement avancé −%d ans · non réelle' % (nom, int(round(fran_ans)))
 	elif abs(s - round(s)) < 1e-4:
 		ligne2 = '%s · retouche légère (peau, yeux, détente) · non réelle' % nom
 	else:
@@ -133,6 +165,30 @@ def etiquette(s, lecture, monte=True, present=True):
 def etiquette_visible(s, lecture):
 	"""Visible dès que l'image est retouchée, et en permanence pendant l'animation (§4.16)."""
 	return bool(lecture) or s > 1e-4
+
+
+# Police de l'étiquette (J8). Vérifié aux pixels dans TouchDesigner (docs/qa/J8-corrections.md) : Open Sans
+# dessine ′ comme ' et ″ comme " (traits droits) et n'a ni ‴ ni → ; Lucida Grande et Arial (polices de
+# macOS) ont ′ ″ ‴ inclinés et → ; Roboto (fournie avec TouchDesigner) a ′ ″ ‴ mais pas →.
+# Repli propre : première police disponible de la liste, avec ses substitutions ; sinon texte ASCII.
+POLICES = (('Lucida Grande', {}), ('Arial', {}), ('Roboto', {'→': '›'}))
+REPLI_ASCII = {'′': "'", '″': "''", '‴': "'''", '→': '->'}
+
+
+def choisir_police(disponibles, actuelle='Open Sans'):
+	"""(police, substitutions) : première police de POLICES présente dans disponibles (menu de la police
+	d'un Text TOP), sinon la police actuelle avec le repli ASCII des signes ′ ″ ‴ →."""
+	for nom, subst in POLICES:
+		if nom in disponibles:
+			return nom, dict(subst)
+	return actuelle, dict(REPLI_ASCII)
+
+
+def adapter_texte(texte, substitutions):
+	"""Remplace les signes que la police choisie n'a pas (repli propre, jamais de glyphe manquant)."""
+	for a, b in substitutions.items():
+		texte = texte.replace(a, b)
+	return texte
 
 
 def largeur(lm):
@@ -155,25 +211,36 @@ def axes(lm):
 POMMETTE_HAUT = 0.035   # portée vers le haut de la bosse des pommettes (× W) : paupière et monture intactes
 SOURCIL_BAS = 0.02      # portée vers le bas de la bosse des sourcils (× W) : la paupière supérieure ne monte
                         # pas (mesuré : 0,06 W ouvrait l'œil de 0,38 px à s = 3, agrandissement interdit)
+DETENTE_INTERIEUR = 0.35  # portée latérale des commissures vers le CENTRE de la bouche (× demi-largeur de
+                          # chaque côté, distance de la commissure au milieu des lèvres 13/14). J8 : avec
+                          # σ = 0,25 × largeur de bouche des deux côtés, le centre de la bouche montait de
+                          # 26 % (p04) à 38 % (p05) de la levée des commissures (toute la bouche montait) ;
+                          # à 0,35 : 3 à 4 %, levée des commissures inchangée (× 0,9997).
 
 
-def bosses(lm, sourire_actuel, g_detente, g_sourcils):
-	"""Six bosses (centre xy, vecteur xy, (σ latéral, σ vers le haut, σ vers le bas)) en pixels,
-	y vers le BAS (repère des repères). Seules les commissures, les pommettes et les têtes de
-	sourcils bougent ; atténuation si le sujet sourit déjà : commissures × max(0, 1 − sourire/0,7),
-	sourcils × max(0, 1 − sourire). Écart à la recette : la bosse des pommettes ne porte que de
-	0,035 W vers le haut (au lieu de 0,10 W) : mesuré sur p04, la recette cintrait le bas des
-	montures de lunettes de 1,5 px à A′ et soulevait la paupière inférieure."""
+def bosses(lm, sourire_actuel, g_detente, g_sourcils, interieur=DETENTE_INTERIEUR):
+	"""Six bosses (centre xy, vecteur xy, σ) en pixels, y vers le BAS (repère des repères) ;
+	σ = (σ latéral, σ vers le haut, σ vers le bas[, σ latéral côté intérieur]). Seules les
+	commissures, les pommettes et les têtes de sourcils bougent ; atténuation si le sujet sourit
+	déjà : commissures × max(0, 1 − sourire/0,7), sourcils × max(0, 1 − sourire). Écarts à la
+	recette : la bosse des pommettes ne porte que de 0,035 W vers le haut (au lieu de 0,10 W) :
+	mesuré sur p04, la recette cintrait le bas des montures de lunettes de 1,5 px à A′ et soulevait
+	la paupière inférieure ; les commissures ne portent vers le centre de la bouche que de
+	interieur × la demi-largeur de leur côté (J8, DETENTE_INTERIEUR par défaut ; 0 = portée
+	symétrique de la recette) : le coin des lèvres monte, pas toute la bouche (le côté intérieur est
+	celui opposé à la poussée latérale vers l'extérieur)."""
 	lm = np.asarray(lm, np.float64)
 	W = largeur(lm)
 	up, right = axes(lm)
 	mw = float(np.linalg.norm(lm[61, :2] - lm[291, :2]))
+	milieu = 0.5 * (lm[13, :2] + lm[14, :2])
 	gs = float(g_detente) * max(0.0, 1.0 - float(sourire_actuel) / 0.7)
 	gb = float(g_sourcils) * max(0.0, 1.0 - float(sourire_actuel))
 	items = []
 	for i, cote in ((61, -1.0), (291, 1.0)):
 		s = 0.25 * mw
-		items.append((lm[i, :2].copy(), up * 0.011 * W * gs + right * cote * 0.005 * W * gs, (s, s, s)))
+		si = max(0.0, float(interieur)) * float(np.linalg.norm(lm[i, :2] - milieu))
+		items.append((lm[i, :2].copy(), up * 0.011 * W * gs + right * cote * 0.005 * W * gs, (s, s, s, si)))
 	for i in (205, 425):
 		items.append((lm[i, :2].copy(), up * 0.006 * W * gs, (0.10 * W, POMMETTE_HAUT * W, 0.10 * W)))
 	for grp, cote in (([55, 65, 107], -1.0), ([285, 295, 336], 1.0)):
@@ -200,11 +267,17 @@ def haut_glsl(lm):
 def champ(items, pts, up=None):
 	"""Déplacement d(p) = Σ v·exp(−a²/2σa² − l²/2σl²) aux points pts (même repère que items), où a
 	est la composante de p − c le long de l'axe « haut » up (σa = σ haut si a > 0, sinon σ bas) et l
-	la composante latérale. Sans up, les bosses sont isotropes (σ latéral)."""
+	la composante latérale (σl = σ latéral, ou σ latéral intérieur si fourni et si p est du côté
+	opposé à la poussée latérale de v ; règle indépendante du sens de l'axe y, comme le shader).
+	Sans up, les bosses sont isotropes (σ latéral)."""
 	pts = np.asarray(pts, np.float64)[:, :2]
 	d = np.zeros_like(pts)
 	for c, v, s in items:
-		sl, sh, sb = (s, s, s) if np.isscalar(s) else s
+		if np.isscalar(s):
+			sl, sh, sb, si = s, s, s, 0.0
+		else:
+			sl, sh, sb = s[:3]
+			si = s[3] if len(s) > 3 else 0.0
 		if sl <= 0:
 			continue
 		e = pts - c
@@ -212,10 +285,12 @@ def champ(items, pts, up=None):
 			q = (e ** 2).sum(1) / (2.0 * sl * sl)
 		else:
 			u = np.asarray(up, np.float64)
+			lp = np.array([-u[1], u[0]])
 			a = e @ u
-			lat = e @ np.array([-u[1], u[0]])
+			lat = e @ lp
 			sa = np.where(a > 0, sh, sb)
-			q = a * a / (2.0 * sa * sa) + lat * lat / (2.0 * sl * sl)
+			sL = np.where((lat * float(np.asarray(v, np.float64) @ lp) < 0.0) & (si > 0), si, sl)
+			q = a * a / (2.0 * sa * sa) + lat * lat / (2.0 * sL * sL)
 		d += np.exp(-q)[:, None] * np.asarray(v)[None, :]
 	return d
 

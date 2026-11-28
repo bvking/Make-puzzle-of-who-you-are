@@ -21,6 +21,12 @@ chaque jalon dans [`morphing_td/docs/qa/`](morphing_td/docs/qa/).
   retouche légère de A : peau plus homogène, teint égalisé sans éclaircir, regard plus lumineux, légère détente des
   commissures. A″ applique la même retouche un cran plus fort. Une étiquette « Image modifiée par IA » reste
   visible dès que l'image est retouchée. Contrôles : [`docs/qa/J7-direct.md`](morphing_td/docs/qa/J7-direct.md).
+- **J8, corrections et rajeunissement avancé.** Âge déclaré (jamais enregistré, 18 ans minimum avec la caméra),
+  retouche suspendue s'il y a deux visages, garde du visage qui sort du cadre, signes ′ ″ ‴ dans l'étiquette.
+  Option « Rajeunissement avancé (ordinateur) », **désactivée par défaut** : un worker FRAN local calcule une fois,
+  sur une image figée, A′ (−5 ans) et A″ (−10 ans), puis le maillage MediaPipe transporte ce rajeunissement sur le
+  visage en mouvement. Contrôles : [`docs/qa/J8-corrections.md`](morphing_td/docs/qa/J8-corrections.md) et
+  [`docs/qa/J8-fran.md`](morphing_td/docs/qa/J8-fran.md).
 
 ## Mesures
 
@@ -42,6 +48,9 @@ synthétique, puis revérifiées par un contrôle indépendant. **Aucune n'a ét
 | Cadence avec le mode 2 et le worker | 60 images par seconde ; mode 2 : 3,7 ms de GPU par image (médiane) |
 | Tests de fumée dans TouchDesigner | 43 sur 43 (`op('/app/tests').Lancer()` dans le Textport) |
 | Données de visage dans le `.toe` | aucune |
+| FRAN : calcul de A′ + A″ (J8) | 12,5 s ; mémoire au pic 5,4 Go (TouchDesigner et les deux workers) |
+| FRAN : transport sur le visage en mouvement | écart moyen 0,003 niveau à l'image figée, 0,18 à 0,38 en mouvement |
+| Tests de fumée J8 | 66 sur 66 ; tests du worker hors TouchDesigner tous verts |
 
 ## Installer (une fois)
 
@@ -60,6 +69,14 @@ Les cartes du J1 (`data/prep/`) sont générées en local et ne sont pas publié
 `selfie_multiclass_256x256` (URL et empreinte dans `PROGRESS.md`) et les recadrages 768² de l'import web
 (commande dans `docs/qa/J1.md`). Sans elles, le morph et le mode 2 fonctionnent (le morph reprend l'anneau de tête
 exporté par la V20, pour les 36 rayons du réglage par défaut), mais les tests « cartes » échouent.
+
+### Rajeunissement avancé FRAN (facultatif)
+
+Le modèle `fran.onnx` (FaceFusion models-3.6.0, réimplémentation MIT de FRAN) n'est jamais publié ici : URL et
+empreinte SHA-256 dans `worker/modeles.json`, téléchargement par `telecharger_modeles.py`. **Avant de l'activer :**
+la méthode est brevetée aux États-Unis (US 12,307,616 B2, Disney et ETH Zurich) et le modèle a été entraîné sur des
+visages issus d'outils NVIDIA à usage non commercial. Usage privé et local uniquement ; avis juridique avant tout
+autre usage. Refusé si l'âge déclaré est inférieur à 21 ans.
 
 ## Ouvrir et tester
 
@@ -82,7 +99,11 @@ exporté par la V20, pour les 36 rayons du réglage par défaut), mais les tests
       « visage suivi ».
 5. **Réglage à la main.** Dans `/app/mode2_embellir`, décocher « Lecture », puis régler « Force manuelle s » de 0 à
    2. Pour aller jusqu'à 3, choisir Étapes = « A′, A″ puis A‴ ».
-6. **Arrêt.** « Retirer mon consentement » coupe la caméra et efface les repères. Décocher « Activer la caméra » ou
+6. **Rajeunissement avancé.** Dans `/app/mode2_embellir`, lire l'avertissement, cocher l'acquittement puis
+   « Rajeunissement avancé (ordinateur) », déclarer l'âge (21 ans ou plus), regarder la caméra de face et appuyer
+   sur « Calculer » (environ 13 s). L'étiquette indique « rajeunissement avancé −5 ans » puis « −10 ans ».
+   « Effacer » supprime le calcul ; il est aussi effacé si le visage est perdu, si la source change ou au retrait.
+7. **Arrêt.** « Retirer mon consentement » coupe la caméra et efface les repères. Décocher « Activer la caméra » ou
    « Worker actif », ou fermer TouchDesigner, arrête aussi tout. Rien n'est enregistré.
 
 ## Données et confidentialité
@@ -109,9 +130,11 @@ exporté par la V20, pour les 36 rayons du réglage par défaut), mais les tests
   dans les portraits autorisés.
 - Si deux personnes sont dans le cadre, une seule est retouchée. Sur quelques images isolées, un visage qui sort du
   cadre peut recevoir des repères faux.
-- La police de l'étiquette n'a pas le signe ″ : « A″ » s'affiche « A" ».
+- J8 : la dernière petite correction et le test de bout en bout `LancerFran()` n'ont pas été relancés dans
+  TouchDesigner (instance figée après une mise en veille) ; à faire à la réouverture. Le worker de repères (J7) n'a
+  pas encore la poignée de main renforcée du worker FRAN. L'effet de FRAN reste discret (−2,5 à −5 % de l'énergie des
+  rides) et la mesure de fluidité pendant un calcul a été faite sur batterie faible.
 - La similarité d'identité a aussi été contrôlée avec glintr100 (InsightFace, licence non commerciale), uniquement
   hors du produit et sur les portraits publics.
 - À faire : l'apparence du J3 (double exposition de la V20 : monture translucide, dents de A à travers les lèvres
-  de B), l'âge déclaré du mode 2 (§4.3), la comparaison de s = 2 avec deux retouches successives (§4.13) et le
-  marquage des exports.
+  de B), et le marquage des exports.

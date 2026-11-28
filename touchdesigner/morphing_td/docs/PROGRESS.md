@@ -343,3 +343,156 @@ Vérification indépendante de J7 (parties 1 et 2) et rapide de J1/J3, source TE
 - Deux personnes dans le cadre : une seule est retouchée. Visage qui sort du cadre : quelques trames isolées aux repères faux (jusqu'à 436 px).
 - « A″ » rendu « A" » par la police de l'étiquette ; détente qui soulève toute la bouche ; non validé visuellement (§8.3).
 - Âge déclaré (§4.3), comparaison s = 2 / R2(R2(A)), jugement en aveugle : inchangés.
+
+## 28/11/2026 — Jalon J8 (corrections du mode 2 en direct, préparation du rajeunissement)
+
+Les limites connues du mode 2 en direct (vérification J7) sont corrigées, et l'âge déclaré prépare le rajeunissement avancé (FRAN). Détail et mesures : `docs/qa/J8-corrections.md`. **La caméra n'a jamais été activée** et aucune case de consentement n'a été cochée : tout a été fait avec la source TEST (p03, p04, p05) et avec des simulations exactes de cette source hors de TouchDesigner.
+
+### Fait
+- **Âge déclaré** (§4.3, §4.13) :
+  - champ « Âge déclaré » (`Age`, entier, 0 = non déclaré) dans `/app/consentement` ;
+  - jamais enregistré : 0 dans le fichier, 0 à l'ouverture, effacé par « Retirer mon consentement » ;
+  - avec la caméra, le mode 2 exige le consentement de la séance et un âge ≥ 18 ; sinon image exacte et « âge déclaré requis · image réelle » ;
+  - avec la source TEST, rien n'est exigé ;
+  - API : `ConsentExt.AgeDeclare()`, `AutoriseMode2(camera)`, `RegleMode2(...)` ;
+  - `texte_consentement` est à jour.
+- **Plusieurs visages** (§4.4) :
+  - worker 1.1 : `--visages` (2 par défaut), seul le visage principal (le plus grand) est envoyé, `PROTOCOLE.md` et `test_worker.py` sont à jour ;
+  - paramètre « Visages cherchés » dans `/app/worker_ia` ;
+  - avec n ≥ 2, retouche suspendue et « plusieurs visages · retouche suspendue · image réelle » ;
+  - source TEST « Deux visages (test) » (p03 + p05 réduits de moitié, GLSL `capture/deux_visages`) et deux vérités (`CaptureExt.Verites`).
+- **Garde des repères** :
+  - module pur `scripts/lib/garde_reperes.py` (Text DAT `reperes_direct/garde_reperes`) ;
+  - raisons : plusieurs visages, visage trop petit, bord du cadre, tête trop inclinée, saut, reprise (15 résultats pour un nouveau visage) ;
+  - verdict gelé avec les repères affichés ; `ReperesExt.EtatGarde()` pour le module FRAN ;
+  - lissage remis à zéro après un refus ; page Garde (8 paramètres) ;
+  - source TEST : paramètre `Balayage` (sortie latérale du cadre) ;
+  - mesures : `ReperesExt.VerifieGarde()` et `ResultatGarde()`.
+- **Étiquette** :
+  - police Lucida Grande (repli Arial, puis Roboto avec → remplacé par ›, puis texte ASCII) ;
+  - écrite comme constante au démarrage de `Mode2Ext` et `EcranDirectExt` ;
+  - taille 18 ; même police pour la ligne d'état, qui dit aussi pourquoi la retouche est suspendue.
+- **Détente** :
+  - portée intérieure des commissures égale à 0,35 × la distance de la commissure au milieu des lèvres (`embellir_direct`, shader `embellir_deformation`, composante `.w` des bosses) ;
+  - nouveau paramètre « Portée des commissures vers le centre » (0 = recette).
+- **§4.13** : comparaison de s = 2 depuis A avec R2(R2(A)), cette seconde passe faite par la vraie chaîne sur A′ rechargé. Comportement conservé (depuis A).
+- **Tests de fumée : 50/50** (7 nouveaux) ; `td_get_errors` sur `/app` : 0 erreur, 0 avertissement.
+
+### Mesures (détail dans `docs/qa/J8-corrections.md`)
+- **Garde**, dans TouchDesigner, sur p04, à force 1 :
+  - trames retouchées avec une erreur > 15 px, × 22 : 216 avant (sur 398 retouchées, max 432 px), **0 après** ;
+  - balayage latéral : 15 avant (sur 879, max 20 px), **0 après** (262 retouchées, max 5,5 px) ;
+  - aucun faux positif : × 1 et × 4 ont 1 800/1 800 trames retouchées, max 4,1 et 8,9 px.
+  - Simulations exactes hors de TouchDesigner (p03, p04, p05 ; × 1, × 4, balayage, × 22 ; 12 600 résultats) : 0 résultat faux accepté.
+- **`num_faces = 2`** :
+  - calcul du worker +1,2 à 1,4 ms (7,0 → 8,2 ms p50), 30 résultats/s, latence 2 trames (1 à 2 avant), 60 i/s ;
+  - calage de la Cache TOP exact (599/599 × 4 séries) ;
+  - deux visages : n = 2 sur 299/299 résultats et retouche suspendue sur 600/600 trames.
+- **Étiquette** :
+  - aux pixels, ″ ne se distinguait pas de " sous Open Sans (6 pixels d'écart, et ′ identique à ') ; avec Lucida Grande, ′ ″ ‴ sont inclinés (24–26°) ;
+  - la ligne la plus large tient dans 720 px sur 768.
+- **Détente**, au flot DIS (centre de la bouche / commissures) :
+  - p04 : 0,265–0,268 → 0,037–0,039 ;
+  - p05 : 0,395–0,403 → 0,053–0,059 ;
+  - commissures ≥ 99,7 % de leur levée d'avant, p03 (rit) intact ;
+  - au champ analytique : 0,26 / 0,38 → 0,036 / 0,043.
+- **§4.13**, s = 2 depuis A contre R2(R2(A)) :
+  - SFace 0,996 / 0,975 / 0,984 contre 0,992 / 0,954 / 0,971 ;
+  - texture moyenne 0,92 / 0,97 / 0,91 contre 0,89 / 0,96 / 0,87 ;
+  - ΔL* jusqu'à −0,41 contre −0,60 (hors limite |ΔL*| ≤ 0,5 sur p05) ;
+  - ΔE00 du bas du visage 0,77–1,23 contre 1,03–1,55.
+- **Performance** : 60 i/s, aucune trame au-delà de 33 ms, GPU du mode 2 p50 3,5 / p95 5,9 ms ; garde 0,08 ms par résultat.
+
+### Problèmes et décisions
+- **Garde prudente** :
+  - marge de débordement 0 et confirmation de 0,5 s pour un nouveau visage ;
+  - seuils de saut et de déformation larges, faute de vrais mouvements 3D ;
+  - une marge de 0,1 garde 0 erreur en simulation et retouche 30 % de trames de plus pendant une sortie du cadre ;
+  - à régler avec l'essai caméra.
+- **Confirmation par un second détecteur** (BlazeFace du `.task`) : essayée et écartée. Il voit le même faux visage (dans un verre de lunettes, visage 2 × plus grand que le cadre et renversé).
+- **Police écrite comme constante** et non par expression : un menu de police lié par expression peut retomber en silence sur une autre police.
+- **Comportement R2 inchangé** : chaque image clé est calculée depuis A. R2(R2(A)) est moins bon sur tous les axes mesurés.
+- **Incidents** :
+  - `ReperesExt.py` a été relu par TouchDesigner avant la création de son DAT `garde_reperes`, d'où 1 324 erreurs de script en 10 s ;
+  - 7 erreurs passagères du Script CHOP `bosses` entre deux écritures de fichiers ;
+  - puis tout est rentré dans l'ordre.
+- **Valeurs dormantes** : une constante temporaire (chemin de A′ local) restait dormante sous l'expression `file` des portraits, et un texte d'essai sous celle de l'étiquette. Toutes deux sont nettoyées avant l'enregistrement final.
+- **Hygiène** : viewer coupé sur 6 DAT d'avant J8 (règle H1).
+- **Enregistrement** par `safe_save` : `MakePuzzle.12.toe` (âge 30 en séance, 0 dans le fichier), puis `MakePuzzle.13.toe` (108 Ko). Relu par `toeexpand` sans aucune donnée de visage : 0 des 2 965 valeurs de repères, aucune image, Script CHOP à zéro, cases, âge et « actif » à 0.
+
+### Prochaines étapes
+1. Essai par l'utilisateur avec sa caméra, en saisissant son âge : garde (bord, sortie, deuxième personne), lissage, format de la caméra.
+2. Rajeunissement avancé (FRAN, désactivé par défaut) :
+   - lire `AgeDeclare()` (refus si < 21, cible ≥ 20) et `ReperesExt.EtatGarde()` ;
+   - calculer depuis A ;
+   - masquer la bouche et les accessoires.
+3. Fondu court quand la garde suspend ou reprend la retouche ; marquage des exports ; jugement en aveugle (§8.3).
+
+## 28/11/2026 — Jalon J8 (rajeunissement avancé FRAN en direct, option du mode 2)
+
+Option « Rajeunissement avancé (ordinateur) » du mode 2 en direct (spec §4.13 point 3) : A′ (−5 ans) et A″ (−10 ans) calculés une fois sur une image figée par un worker FRAN local, depuis l'âge **déclaré**, puis transportés en direct par le maillage MediaPipe, **avant** la retouche R2. Détail et mesures : `docs/qa/J8-fran.md`. **La caméra n'a jamais été activée** ; source TEST, **p03 et p05 seulement** (p04 exclu) ; âges de test arbitraires.
+
+### Fait
+- **Worker** : `worker/fran_worker.py` (processus séparé lancé à la demande, 127.0.0.1, jeton, refus âge < 21 / k ∉ {1, 2} / cible < 20 / pose, annulation, purge, santé, sortie immédiate), `fran_delta.py` intégré (appels parallèles, contrôle de parité), `memoire_mac.py`, `onnxruntime==1.32.0` (+ `protobuf==7.36.2`) figés avec empreintes et installés, `modeles.json` (entrées `selfie_multiclass` et `fran` optionnelle), `telecharger_modeles.py --avec fran`, `models/fran.onnx` (SHA-256 vérifié, `models/.gitignore`), `PROTOCOLE.md` (section « Worker FRAN »), tests `test_fran_delta.py` (28), `test_fran_direct.py` (4), `test_fran_worker.py`.
+- **TouchDesigner** : page « Rajeunissement » de `mode2_embellir` (avertissement en entier, interrupteur et acquittement désactivés par défaut et écrits à 0, Calculer, Effacer, État), Text DAT `avertissement_fran`, sous-COMP `fran` (`FranExt`, `fran_direct`, Script TOP Δ 512² demi-flottant, maillage de topologie fixe + GLSL MAT `fran_transport`, Render TOP flottant, GLSL TOP `fran_ajout` avec masque de bouche courant, WebSocket, `agents_md`), Switch TOP `entree_r2` (FRAN puis R2 ; l'aiguillage garde l'entrée exacte), étiquette « rajeunissement avancé −5 / −10 ans », ligne d'état de `ecran_direct`, effacements (consentement, option, source, visage perdu 1 s, plusieurs visages, âge, workers, fermeture), hooks dans `ConsentExt`, `AppExt`, `ReperesExt` (`MatriceAffichee`), `capture_suivi_active`.
+- **Tests de fumée : 58/58** (8 nouveaux) ; **`LancerFran()` : 4/4** (refus en direct, parité, s = 0, retrait).
+- **Enregistrement** par `safe_save` : `MakePuzzle.15.toe` (143 Ko), relu par `toeexpand` sur une copie : aucune image, 0 des 2 965 valeurs de repères, Script CHOP / SOP / TOP de `fran` vides, option, acquittement et âge à 0, état « désactivé ». Fin de séance : workers arrêtés, caméra inactive, source TEST.
+
+### Mesures (détail dans `docs/qa/J8-fran.md`)
+- **Choix fil / processus** : repères 30,05/s dans les deux cas pendant un calcul ; à l'arrêt, le processus rend toute la mémoire, un fil en garde ≈ 0,4 Go → processus séparé.
+- **Exécution** : CoreML GPU 4,5–4,8 s mais TouchDesigner ≈ 46 i/s pendant les 3 appels (37 trames > 33 ms) ; **défaut CoreML CPU seul × 3 sessions** : A′ + A″ **12,7–13,3 s**, TouchDesigner **59,8 i/s** (0 trame > 33 ms), repères **30,0/s**, worker 1,6–2,2 Go ; mémoire au pic TouchDesigner + workers **5,0–5,5 Go**.
+- **Parité à l'image figée** (sortie contre A_k du worker, visage) : p03 0,13 / 0,24 niveau (A′ / A″), p05 0,03 / 0,06 ; cible ≤ 0,5 tenue.
+- **Transport en mouvement** (vérité exacte) : ×1 A′ 0,23–0,34, A″ 0,40–0,61 niveau (p50) ; ×4 gain ramené à 0,4, écart 0,19–0,49.
+- **Qualité** (captures locales) : SFace ≥ 0,978 ; ΔL* toujours négatif (p05 A″ FRAN + R2 : −0,51, à la limite |ΔL*| ≤ 0,5) ; ΔC* ≥ −0,49 ; dents de p03, cheveux et fond intacts ; zooms ×3 regardés, effet discret, aucune couture. Non validé visuellement (§8.3).
+- **Performance** (option active, hors calcul) : 60,0 i/s, p95 19,9 ms ; GPU du rajeunissement ≈ 0,7 ms.
+
+### Problèmes et décisions
+- **Télémétrie d'onnxruntime** : la roue macOS 1.32.0 envoie par défaut des métadonnées de la machine à Microsoft (1DS). Coupée partout par `ORT_DISABLE_TELEMETRY=1` (TouchDesigner, worker, module, tests) ; vérifié sans connexion. Incident : un premier banc de test sans la variable a probablement envoyé 8 événements en attente (métadonnées de la machine, aucune donnée de visage). Les études du scratchpad doivent poser la variable.
+- **Cache CoreML** : 278 Mo dans `~/Library/Caches/MakePuzzle/coreml/…` et, géré par macOS, le cache e5rt `~/Library/Caches/org.python.python/com.apple.e5rt.e5bundlecache` (jusqu'à 1–2,3 Go par compilation GPU/ALL ; rien avec le défaut CPU seul). Entrées de mes essais supprimées.
+- **GPU partagé** : CoreML sur le GPU fait saccader TouchDesigner ; ni « ALL », ni le Neural Engine, ni la priorité d'arrière-plan ne le corrigent (mesuré) ; d'où le défaut CPU × 3 (marge de temps faible : 13 s pour 15 s).
+- **Piège** (encore) : écrire l'appelant avant l'appelé (`Mode2Ext.py` avant `embellir_direct.py`) a produit 6 erreurs passagères ; corrigé en quelques secondes.
+- Non fait / non vérifié : vrai visage, mouvements 3D, garde d'expression, lunettes, jugement en aveugle.
+
+### Prochaines étapes
+1. Essai par l'utilisateur avec sa caméra (protocole dans `docs/qa/J7-direct.md`, section FRAN) : figer un visage au repos, de face ; décrire bords, teint, lignes claires en souriant, fluidité pendant le calcul.
+2. Décider : défaut CPU (13 s, fluide) ou GPU (4,7 s, saccades) ; seuil |ΔL*| ≤ 0,5 pour A″ FRAN + R2.
+3. Garde d'expression (figer au repos), fondu des suspensions, lunettes.
+
+## 28/11/2026 — Vérification adverse J8 (partielle : Mac sur batterie, arrêtée à 2 %)
+
+Source TEST seulement, caméra jamais activée, FRAN sur p05 seulement (p03 tenté, capture refusée sous bridage). **Le Mac tournait sur batterie depuis 09:05** (100 % → 3 % à 11:59, 2 % à 12:13) : à partir de ≈ 3 %, TouchDesigner tombait à 12–15 i/s et MediaPipe à 55 ms par image (7 ms d'habitude). Toutes les mesures de performance de J8 ont donc été prises sur batterie ; elles sont à refaire sur secteur.
+
+- **Tient (mesuré)** : parité INDÉPENDANTE du transport à l'image figée (p05 ; ma référence lit la texture 512² par l'affine M) : écart moyen 0,003 / 0,005 niveau (s = 1 / 2), max 0,17 ; `ajout` = entrée + Δ·(1 − bouche) au bit près ; bouche 0 ; hors de l'ovale ≤ 0,05. En mouvement (vérité exacte du mouvement synthétique) : 0,18–0,38 niveau. Calcul A′ + A″ 12,5–12,7 s (CPU × 3), pic mémoire simultané 5,4 Go. Effacement au changement de portrait, ordre des cases (acquittement seul : aucun worker), worker FRAN en 127.0.0.1 seulement (lsof), aucun fichier écrit (cache CoreML, e5rt, télémétrie inchangés). Enregistrement option ACTIVE avec un vrai Δ en mémoire (`MakePuzzle.16.toe`) : aucune donnée de visage, option, acquittement et âge à 0 ; réouverture : tout désactivé, aucun worker lancé. Tests 59/59.
+- **Corrigé** : l'état affichait un ancien « Δ effacé : … » (laissé par les tests de fumée ou une séance précédente) à chaque nouvelle activation ; remis à vide par `FranExt.SuiviParametre`, test `fran.etat_nouvelle_activation`, et `fran.effacement_retrait` rétablit la raison.
+- **Ne tient pas / non vérifié** : pendant un calcul, 55,4–56,4 i/s et 41–55 trames > 33 ms (max 83 ms), repères 27,8–28,4/s (annoncé : 59,8 i/s, 0 trame > 33 ms) — mesuré sur batterie basse, donc non concluant ; à la fermeture ou au rechargement du projet, les chiens de garde relancent les deux workers juste avant la sortie de TouchDesigner (ils s'arrêtent seuls quand le parent disparaît) ; un refus à la capture ou du worker n'est affiché que 0,25 s. Non faits : qualité visuelle (zooms, SFace), dents de p03, repli CPU forcé, calculs répétés (fuite mémoire), retrait du consentement et worker tué pendant un calcul, performance au calme.
+- Enregistré : `MakePuzzle.17.toe` (= `MakePuzzle.toe`), relu par `toeexpand` ; workers arrêtés, caméra inactive.
+
+## 28/11/2026 — Revue de code J8 : constats traités
+
+Revue indépendante en lecture seule (1 constat important, 10 mineurs) ; chaque constat revérifié sur le code actuel, puis corrigé avec un test ou reporté avec sa raison. Détail, tableau des 11 constats et mesures : `docs/qa/J8-fran.md` §10. **La caméra n'a jamais été activée** ; source TEST seulement ; aucune image produite.
+
+### Fait
+- **Important — un Δ FRAN n'est plus jamais posé sur une autre personne** : `garde_reperes` signale toute rupture du suivi (premier résultat ou coupure > 15 trames, plusieurs visages, saut, déformation) et exige alors la confirmation d'un nouveau visage (15 résultats) ; `ReperesExt.Piste` compte ces ruptures et les résultats « aucun visage » ; `FranExt` efface le Δ dès que la piste change (« suivi du visage interrompu »), la tolérance de 1 s ne valant plus que pour des repères périmés.
+- **Worker FRAN** : poignée de main sans jeton sur la connexion (preuves HMAC des deux côtés ; un programme qui prendrait le port ne reçoit ni jeton ni image) ; une seule connexion authentifiée (la nouvelle remplace l'ancienne) ; authentification en 5 s ; 4 connexions non authentifiées au plus ; en-tête Origin refusé (TouchDesigner n'en envoie pas, mesuré) ; âge > 100 refusé (FRAN code l'âge sur [0, 100]) ; priorité « utilitaire » appliquée à chaque fil de calcul ; erreurs de lecture d'une demande toujours renvoyées.
+- **FranExt** : reconnexion si la connexion tombe alors que le worker vit ; délais maximaux (poignée de main 20 s, chargement 240 s, calcul 120 s) ; « cancelled » limité à la demande en cours ; Δ partiels oubliés à la déconnexion ; garde p04 sur l'image (SHA-256 des PNG publics de p03 / p05) ; texte de chargement selon l'exécution (« ≈ 8 s » par défaut) ; refus gardé 5 s à l'écran.
+- **Tests de fumée** : refusés pendant une vraie séance (source Caméra, caméra active, consentement donné ou case cochée). 7 tests ajoutés : `garde.piste_rupture`, `fran.rupture_suivi`, `fran.poignee_de_main`, `fran.surveillance_worker`, `fran.message_et_chargement`, `fran.portrait_empreinte`, `tests.refus_seance` ; `garde.regles` et `fran.refus` étendus.
+- **Worker, tests hors TouchDesigner** : `test_fran_connexion.py` (nouveau, 9 tests, sans modèle) ; `test_fran_direct.py` (6) ; `test_fran_delta.py` (bornes d'âge) ; `test_fran_worker.py` (poignée de main, refus `age_101`).
+- **Docs** : `worker/PROTOCOLE.md` (en-tête FRD1 `'<4sIIIII'`, poignée de main, règles de connexion, âge, droits du cache, priorité, délais côté TouchDesigner) ; `J8-fran.md` §8 et §10 ; `J7-direct.md` étapes 11 et 12 ; les points 2 et 3 des « Prochaines étapes » du jalon FRAN, déplacés par l'insertion de la vérification adverse, sont remis à leur place.
+
+### Mesures
+- `op('/app/tests').Lancer()` : **66/66** (1 523 ms) ; `td_get_errors('/app')` : 0 erreur, 0 avertissement.
+- `test_fran_connexion.py` 9/9 ; `test_fran_direct.py` 6/6 ; `test_fran_delta.py` 28/28 (1 sauté) ; `test_fran_worker.py` en CPU × 3 sur p03 et p05 : prêt en 8,1 s, A′ + A″ en 13,9 s, tous les refus attendus, 127.0.0.1 seulement, aucun fichier, télémétrie et cache inchangés, empreinte max 2,28 Go.
+- Garde rejouée sur les simulations exactes de J8 : mêmes résultats acceptés qu'avant (2 655 / 2 655 / 457 / 0 pour × 1, × 4, balayage, × 22), 0 faux accepté.
+- En-têtes de la poignée de main HTTP du WebSocket DAT de TouchDesigner (serveur de mesure local) : `connection`, `host`, `sec-websocket-key`, `sec-websocket-version`, `upgrade` ; pas d'Origin.
+
+### Problèmes et décisions
+- **Décision qui revient à l'utilisateur (§10.A, question 4)** : la retouche R2 est-elle permise de 18 à 20 ans, sachant que FRAN est refusé sous 21 ans ? Le code répond « oui » par défaut (`ConsentExt.AGE_MIN_MODE2 = 18`, seule constante à changer).
+- **Timeline en pause dans l'instance ouverte** : après la mise en veille du Mac (batterie vide, capot fermé), le temps de TouchDesigner est resté arrêté (`absTime` figé à 950 s, `/local/time` en pause). Les connexions des deux workers passent par `run(delayFrames)` : elles ne partent pas tant que la lecture est en pause. `LancerFran()` n'a donc pas pu tourner après ces changements (échec « démarrage », workers jamais connectés) ; je n'ai pas relancé la lecture moi-même (`/local` n'est jamais modifié). Cette dépendance à la lecture de la timeline existait déjà (worker de repères, J7).
+- **Non traité** : le worker de repères (J7) a le même risque de port choisi puis libéré, avec le jeton dans le « hello », alors qu'il reçoit les images de la caméra ; à porter vers la même poignée de main. Restent aussi de la vérification adverse : relance des workers à la fermeture, péremption des repères comptée en trames d'horloge.
+
+### Prochaines étapes
+1. Relancer la lecture de la timeline dans TouchDesigner, puis `op('/app/tests').LancerFran()` (≈ 1 min, p05) : 4/4 attendu ; il vérifie la poignée de main avec le vrai worker.
+2. Porter la poignée de main au worker de repères (J7).
+3. Essai par l'utilisateur avec sa caméra (protocole de `docs/qa/J7-direct.md`).
+
+> État final de la revue de code : 66/66 mesuré AVANT une dernière petite correction (`FranExt.Deconnecte` ne remet plus le délai de chargement à zéro si le worker n'était pas prêt, vérification ajoutée à `fran.surveillance_worker`) ; cette version n'a pas été relancée dans TouchDesigner (fenêtre figée en arrière-plan, timeline en pause). **Projet NON enregistré** depuis `MakePuzzle.17.toe` : enregistrer avec la timeline en pause risquerait d'écrire la pause dans le fichier. Le code est sur le disque (DAT « Sync to File », relus à l'ouverture).

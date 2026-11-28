@@ -49,7 +49,9 @@ class AppExt:
 	#   worker_ia    : table du WebSocket DAT vidée.
 	# Les repères vivent dans les attributs de ReperesExt (jamais sauvegardés) ; le Script CHOP
 	# reperes_direct/points ne produit rien pendant l'enregistrement (contrat ci-dessus).
-	COMPOSANTS_SAUVEGARDE = ('consentement', 'capture', 'worker_ia')
+	# J8 : mode2_embellir écrit l'option « Rajeunissement avancé » et son acquittement à 0 (état « désactivé ») ;
+	# ses Script TOP/CHOP/SOP du rajeunissement (Δ, coordonnées de texture, repères) ne produisent rien.
+	COMPOSANTS_SAUVEGARDE = ('consentement', 'capture', 'worker_ia', 'mode2_embellir')
 
 	def _Composants(self):
 		return [c for c in (self.ownerComp.op(n) for n in self.COMPOSANTS_SAUVEGARDE) if c is not None]
@@ -74,12 +76,20 @@ class AppExt:
 		if cons is not None:
 			cons.par.Accepte = False
 			cons.par.Majeur = False
+			cons.par.Age = 0          # âge déclaré (J8) : jamais repris d'un fichier
 		if cap is not None:
 			cap.par.Active = False
+		m2 = self.ownerComp.op('mode2_embellir')
+		if m2 is not None and m2.par['Franactive'] is not None:
+			m2.par.Franactive = False    # rajeunissement avancé (J8) : jamais actif à l'ouverture
+			m2.par.Franacquitte = False
 
 	def Fermeture(self):
-		"""Fermeture du projet : arrêt du worker (attente bornée), effacement des repères."""
+		"""Fermeture du projet : arrêt des workers (attente bornée), effacement des repères et des Δ FRAN."""
 		w, r = self.ownerComp.op('worker_ia'), self.ownerComp.op('reperes_direct')
+		m2 = self.ownerComp.op('mode2_embellir')
+		if m2 is not None and m2.op('fran') is not None:
+			m2.op('fran').ext.FranExt.ArreteEtAttend()
 		if w is not None:
 			w.ArreteEtAttend()
 		if r is not None:

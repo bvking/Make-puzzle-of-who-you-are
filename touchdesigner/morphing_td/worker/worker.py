@@ -16,10 +16,14 @@ Processus Python séparé (spec §5.6). Serveur WebSocket sur 127.0.0.1 uniqueme
 TouchDesigner, jeton tiré au lancement (variable d'environnement MP_JETON). Protocole : PROTOCOLE.md.
 
 - MediaPipe FaceLandmarker, modèle officiel face_landmarker.task (float16/1), mode VIDEO
-  (horodatages strictement croissants), un seul visage.
-- Pour chaque image reçue : 478 repères normalisés, 52 blendshapes, matrice 4 × 4, numéro d'image,
-  durée de traitement. « La plus récente gagne » : une image arrivée pendant un calcul remplace
-  celle qui attendait (comptée « abandonnée »), jamais de file qui grossit.
+  (horodatages strictement croissants). Il cherche jusqu'à --visages visages (2 par défaut, spec
+  §4.4 : plusieurs visages sont repérés pour être refusés) ; le nombre trouvé est renvoyé, avec les
+  données du seul visage principal (le plus grand : largeur 234–454). TouchDesigner suspend la
+  retouche quand il y en a plusieurs.
+- Pour chaque image reçue : nombre de visages, puis 478 repères normalisés, 52 blendshapes,
+  matrice 4 × 4 du visage principal, numéro d'image, durée de traitement. « La plus récente
+  gagne » : une image arrivée pendant un calcul remplace celle qui attendait (comptée
+  « abandonnée »), jamais de file qui grossit.
 - Rien n'est écrit sur le disque : ni image, ni repère, ni journal. Les messages d'erreur ne
   contiennent que des codes, des durées et des tailles.
 - Arrêt propre : message « shutdown », SIGTERM/SIGINT, ou disparition du processus parent
@@ -35,7 +39,7 @@ import struct
 import sys
 import time
 
-VERSION = 'worker-reperes 1.0'
+VERSION = 'worker-reperes 1.1'
 MAGIC_IMAGE = b'MPF1'
 MAGIC_RESULTAT = b'MPR1'
 ENTETE_IMAGE = struct.Struct('<4sIId')        # magic, id, gen, t_ms (horloge de l'émetteur)
@@ -57,10 +61,16 @@ def sha256(chemin):
 	return h.hexdigest()
 
 
+def largeur_visage(pts):
+	"""Largeur 234–454 d'un visage (coordonnées normalisées d'une image carrée)."""
+	a, b = pts[234], pts[454]
+	return ((b.x - a.x) ** 2 + (b.y - a.y) ** 2) ** 0.5
+
+
 class Detecteur:
 	"""FaceLandmarker en mode VIDEO ; recréé à chaque nouvelle session (hello / reset)."""
 
-	def __init__(self, modele, nb_visages=1, confiance=0.5):
+	def __init__(self, modele, nb_visages=2, confiance=0.5):
 		self.modele, self.nb_visages, self.confiance = modele, nb_visages, confiance
 		self._lm = None
 		self._dernier_ts = -1
@@ -87,7 +97,8 @@ class Detecteur:
 			self._lm = None
 
 	def analyser(self, jpeg, t_ms):
-		"""Décode le JPEG et renvoie (nb_visages, tableau float32 [1434 + 52 + 16] ou None)."""
+		"""Décode le JPEG et renvoie (nb_visages, tableau float32 [1434 + 52 + 16] du visage principal
+		ou None). Visage principal : le plus grand (le plus proche de la caméra)."""
 		import cv2
 		import numpy as np
 		img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
@@ -100,17 +111,18 @@ class Detecteur:
 		res = self._lm.detect_for_video(self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb), ts)
 		if not res.face_landmarks:
 			return 0, None
-		pts = res.face_landmarks[0]
+		k = max(range(len(res.face_landmarks)), key=lambda i: largeur_visage(res.face_landmarks[i]))
+		pts = res.face_landmarks[k]
 		out = np.zeros(N_REPERES * 3 + N_BLEND + 16, np.float32)
 		lm = np.array([(q.x, q.y, q.z) for q in pts], np.float32)
 		out[:lm.size] = lm.ravel()[:N_REPERES * 3]
-		if res.face_blendshapes:
-			bs = res.face_blendshapes[0]
+		if res.face_blendshapes and len(res.face_blendshapes) > k:
+			bs = res.face_blendshapes[k]
 			if not self.noms:
 				self.noms = [c.category_name for c in bs]
 			out[N_REPERES * 3:N_REPERES * 3 + len(bs)] = [c.score for c in bs]
-		if res.facial_transformation_matrixes:
-			out[N_REPERES * 3 + N_BLEND:] = np.asarray(res.facial_transformation_matrixes[0], np.float32).ravel()[:16]
+		if res.facial_transformation_matrixes and len(res.facial_transformation_matrixes) > k:
+			out[N_REPERES * 3 + N_BLEND:] = np.asarray(res.facial_transformation_matrixes[k], np.float32).ravel()[:16]
 		return len(res.face_landmarks), out
 
 
@@ -118,7 +130,7 @@ class Worker:
 
 	def __init__(self, args, jeton):
 		self.args, self.jeton = args, jeton
-		self.detecteur = Detecteur(args.modele, 1, args.confiance)
+		self.detecteur = Detecteur(args.modele, args.visages, args.confiance)
 		self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix='inference')
 		self.arret = None  # asyncio.Event, créé dans la boucle
 		self.stats = {'recues': 0, 'traitees': 0, 'abandonnees': 0, 'sans_visage': 0, 'erreurs': 0,
@@ -203,7 +215,7 @@ class Worker:
 						tache = asyncio.ensure_future(traiter())
 					await ws.send(json.dumps({'type': 'ready', 'gen': gen, 'version': VERSION,
 						'modele_sha256': self.args.sha256, 'ms_chargement': round((time.perf_counter() - t0) * 1000.0, 1),
-						'blendshapes': self._noms_blendshapes(), 'pid': os.getpid()}))
+						'blendshapes': self._noms_blendshapes(), 'pid': os.getpid(), 'visages_max': self.args.visages}))
 				elif not authentifie:
 					await ws.close(4001, 'jeton requis')
 					return
@@ -278,7 +290,9 @@ def main():
 	p.add_argument('--sha256', required=True, help='empreinte attendue du modèle')
 	p.add_argument('--parent-pid', type=int, default=0, help='arrêt si ce processus parent disparaît')
 	p.add_argument('--confiance', type=float, default=0.5)
+	p.add_argument('--visages', type=int, default=2, help='nombre maximal de visages cherchés (num_faces, 1 à 4)')
 	args = p.parse_args()
+	args.visages = min(max(int(args.visages), 1), 4)
 	jeton = os.environ.get('MP_JETON', '')
 	if len(jeton) < 16:
 		journal('jeton absent')

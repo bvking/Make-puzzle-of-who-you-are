@@ -6,6 +6,9 @@ Lancement (venv du worker) :
 Vérifie : refus d'un mauvais jeton, écoute sur 127.0.0.1 seulement, repères comparés aux repères
 figés de data/landmarks.json (écart en pixels à 768), temps de calcul, arrêt par « shutdown »,
 arrêt quand le parent disparaît, aucun fichier écrit (dossier courant et TMPDIR vides).
+J8 : le worker cherche 2 visages (--visages 2, défaut) ; une image « deux visages » (p03 et p05 réduits
+de moitié, côte à côte sur blanc, comme la source TEST de TouchDesigner) doit donner n = 2, et le
+visage principal envoyé doit être le plus grand.
 N'écrit que des mesures (écarts, durées), jamais de repère ni d'image. Clés autorisées seulement.
 """
 import argparse
@@ -66,7 +69,18 @@ def image_sur_blanc(chemin):
 	return im
 
 
-async def envoyer(ws, img_bgr, ident, t_ms, qualite=90):
+def deux_visages(cote_gauche=384, cote_droite=384):
+	"""p03 (à gauche, côté cote_gauche px) et p05 (à droite, cote_droite px) sur blanc 768, centrés en
+	hauteur, sans chevauchement (cote_gauche + cote_droite ≤ 768)."""
+	can = np.full((768, 768, 3), 255, np.uint8)
+	for cle, c, x1 in (('open-laugh', cote_gauche, 0), ('closed-eyes', cote_droite, 768 - cote_droite)):
+		im = cv2.resize(image_sur_blanc(os.path.join(RACINE, 'data', 'prepared-%s.png' % cle)), (c, c), interpolation=cv2.INTER_AREA)
+		y0 = (768 - c) // 2
+		can[y0:y0 + c, x1:x1 + c] = im
+	return can
+
+
+async def envoyer(ws, img_bgr, ident, t_ms, qualite=90, avec_n=False):
 	ok, jpeg = cv2.imencode('.jpg', img_bgr, [cv2.IMWRITE_JPEG_QUALITY, qualite])
 	t0 = time.perf_counter()
 	await ws.send(ENTETE_IMAGE.pack(b'MPF1', ident, 1, t_ms) + jpeg.tobytes())
@@ -77,9 +91,9 @@ async def envoyer(ws, img_bgr, ident, t_ms, qualite=90):
 			if rid == ident:
 				break
 	rt = (time.perf_counter() - t0) * 1000.0
-	if not n:
-		return None, ms, rt, len(jpeg)
-	d = np.frombuffer(m, '<f4', offset=ENTETE_RESULTAT.size)
+	d = np.frombuffer(m, '<f4', offset=ENTETE_RESULTAT.size) if n else None
+	if avec_n:
+		return d, ms, rt, len(jpeg), n
 	return d, ms, rt, len(jpeg)
 
 
@@ -143,6 +157,26 @@ async def scenario(port, jeton, crops):
 					'ms_calcul_detection': round(suite[0][1], 2),
 					'octets_jpeg': suite[0][3]}
 	res['mesures'] = mesures
+	res['ready']['visages_max'] = ready.get('visages_max')
+	# 2 bis (J8). Plusieurs visages : n = 2 ; le visage principal envoyé est le plus grand.
+	deux = {}
+	for nom, img768 in (('egaux', deux_visages(384, 384)), ('p05_plus_grand', deux_visages(280, 480))):
+		await ws.send(json.dumps({'type': 'reset', 'id': ident}))
+		while json.loads(await ws.recv()).get('type') != 'reset_ok':
+			pass
+		img = cv2.resize(img768, (384, 384), interpolation=cv2.INTER_AREA)
+		ns, centres, durees = [], [], []
+		for k in range(6):
+			ident += 1
+			t_ms += 33.3
+			d, ms, rt, taille, n = await envoyer(ws, img, ident, t_ms, avec_n=True)
+			ns.append(n)
+			durees.append(ms)
+			if d is not None:
+				centres.append(round(float(d[:478 * 3].reshape(478, 3)[:, 0].mean()), 3))   # fraction de largeur
+		deux[nom] = {'n': ns, 'centre_x_visage_principal': centres[-1] if centres else None,
+			'ms_calcul_p50': round(float(np.median(durees[1:])), 2)}
+	res['deux_visages'] = deux
 	# 3. Santé.
 	await ws.send(json.dumps({'type': 'ping', 'id': 7}))
 	while True:

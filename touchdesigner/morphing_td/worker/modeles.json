@@ -6,5 +6,23 @@
   "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
   "licence": "Apache-2.0",
   "role": "478 repères, 52 blendshapes, matrice 4 x 4 (même modèle que la V20 web)"
+ },
+ "selfie_multiclass": {
+  "fichier": "models/selfie_multiclass_256x256.tflite",
+  "url": "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite",
+  "taille": 16371837,
+  "sha256": "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0",
+  "licence": "Apache-2.0 (MediaPipe ; carte du modèle à vérifier, spec §6.1)",
+  "role": "segmentation en 6 classes : préparation J1 (cartes) et, dans le worker FRAN, masque des accessoires (classe 5) du rajeunissement avancé"
+ },
+ "fran": {
+  "fichier": "models/fran.onnx",
+  "url": "https://huggingface.co/facefusion/models-3.6.0/resolve/9a8fd157a5ebaef61aca3ca5ce2509a7addfed59/fran.onnx",
+  "taille": 130785959,
+  "sha256": "725bb979bda169e0469de31d35ded1f6fcca3413440564d375c92c863570933b",
+  "licence": "MIT (poids © 2024 T.J.T. Roelofs, timroelofs123/face_re-aging) ; conversion ONNX par FaceFusion, dépôt de redistribution sans licence déclarée",
+  "role": "rajeunissement avancé FRAN : U-Net 1024 x 1024, entrées « target » (visage aligné) et « direction » (âge source et âge cible / 100)",
+  "remarques": "Désactivé par défaut ; à télécharger seulement après acquittement de l'avertissement. Poids identiques octet pour octet à best_unet_model.pth de timroelofs123/face_re-aging (FaceFusion l'attribue à tort à ry-lu). Entraîné sur des visages FFHQ (photos Flickr, jeu sous CC BY-NC-SA 4.0) vieillis par SAM (générateur StyleGAN2 NVIDIA sous licence non commerciale). Méthode brevetée : US 12,307,616 B2 (Disney, ETH Zurich) et famille GB, CA, AU, NZ ; aucun titre en France au 28/11/2026. Miroir officiel : https://github.com/facefusion/facefusion-assets/releases/download/models-3.6.0/fran.onnx (même SHA-256). Usage privé et local uniquement ; avis juridique avant tout autre usage.",
+  "optionnel": true
  }
 }

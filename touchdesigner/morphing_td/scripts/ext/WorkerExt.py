@@ -40,6 +40,7 @@ class WorkerExt:
 		self.Gen = 0
 		self.Pret = False
 		self.Blendshapes = []
+		self.VisagesMax = 0    # nombre maximal de visages cherchés par le worker en cours (message « ready »)
 		self.Sante = {}
 		self.EnVol = {}
 		self._t_envoi = 0.0
@@ -93,7 +94,8 @@ class WorkerExt:
 		self._connecte = False
 		self.EnVol = {}
 		cmd = [python, '-I', script, '--port', str(self.Port), '--modele', modele,
-			'--sha256', p.Sha256.eval(), '--parent-pid', str(os.getpid())]
+			'--sha256', p.Sha256.eval(), '--parent-pid', str(os.getpid()),
+			'--visages', str(int(p.Visages.eval()))]    # J8 : 2 visages cherchés (refus de plusieurs visages)
 		t0 = time.perf_counter()
 		self._proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
 			stderr=subprocess.DEVNULL, close_fds=_WIN, env=dict(os.environ, MP_JETON=self._jeton))
@@ -171,6 +173,7 @@ class WorkerExt:
 		if genre == 'ready':
 			self.Pret = True
 			self.Blendshapes = list(msg.get('blendshapes', []))
+			self.VisagesMax = int(msg.get('visages_max', 1))
 			self.MsDemarrage = (time.perf_counter() - self._t_lancement) * 1000.0
 			self.Etat = 'prêt'
 		elif genre == 'pong':

@@ -24,6 +24,8 @@ def onValueChange(par: Par, prev: Any):
 		app = capture.parent()
 		app.op('reperes_direct').Purge()
 		app.op('worker_ia').Reinitialise()
+		# J8 : le rajeunissement avancé (Δ figé) ne survit pas à un changement de source ou de portrait.
+		app.op('mode2_embellir').ext.Mode2Ext.EffacerRajeunissement('changement de source')
 	return
 
 def onValuesChanged(changes: List[ParChange]):

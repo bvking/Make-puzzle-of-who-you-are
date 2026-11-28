@@ -3,7 +3,9 @@
 // Mode2Ext à partir des repères de l'image affichée :
 //   d(p) = Σ v·exp(−a²/2σa² − l²/2σl²), a = (p − c)·haut, l = composante latérale,
 //   σa = σ vers le haut si a > 0, sinon σ vers le bas (pommettes : portée courte vers le haut, pour
-//   ne toucher ni la paupière inférieure ni le bas d'une monture de lunettes).
+//   ne toucher ni la paupière inférieure ni le bas d'une monture de lunettes) ; σl = σ latéral, ou,
+//   du côté opposé à la poussée latérale de la bosse, σ latéral intérieur s'il est donné (.w, J8 :
+//   les commissures ne soulèvent plus le centre de la bouche ; même règle que embellir_direct.champ).
 // Le déplacement s'éteint au bord du visage : × Φ((distance signée à l'ovale − 0,04 W) / 0,015 W) ;
 // la silhouette et le fond restent exacts.
 // Échantillonnage inverse au premier ordre, comme la recette : sortie(p) = retouche(p − d(p)), avec un
@@ -12,7 +14,7 @@
 // la mâchoire. Là où |d| < seuil, le pixel est recopié tel quel (image exacte hors du visage).
 // Entrée 0 : retouche (rgba16float). Sortie rgba8fixed.
 uniform samplerBuffer uPts;
-uniform vec4 uBosses[12];   // [2i] = (cx, cy, vx, vy), [2i + 1] = (σ latéral, σ haut, σ bas, 0) ; px, y vers le haut
+uniform vec4 uBosses[12];   // [2i] = (cx, cy, vx, vy), [2i + 1] = (σ latéral, σ haut, σ bas, σ latéral intérieur ou 0) ; px, y vers le haut
 uniform vec4 uDeform;       // x : actif, y : seuil (px)
 uniform vec4 uAxe;          // xy : axe « haut » du visage (unitaire, y vers le haut), z : W (px)
 layout(location = 0) out vec4 fragColor;
@@ -105,7 +107,8 @@ void main()
 			float a = dot(e, h);
 			float b = dot(e, l);
 			float sa = a > 0.0 ? s.y : s.z;
-			d += uBosses[2 * i].zw * exp(-a * a / (2.0 * sa * sa) - b * b / (2.0 * s.x * s.x));
+			float sl = (s.w > 0.0 && b * dot(uBosses[2 * i].zw, l) < 0.0) ? s.w : s.x;
+			d += uBosses[2 * i].zw * exp(-a * a / (2.0 * sa * sa) - b * b / (2.0 * sl * sl));
 		}
 	}
 	if (length(d) >= uDeform.y)

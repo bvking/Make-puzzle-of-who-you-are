@@ -4,8 +4,10 @@ Source (menu) :
   - « test »   : portrait public préparé (p03, p04 ou p05, menu Portrait) animé par un mouvement
                  de tête synthétique (translation, rotation, échelle) ; GLSL TOP « mouvement_test ».
                  Le mouvement est une fonction exacte du numéro de trame : Mouvement(trame). La vérité
-                 terrain des repères à la trame F est donc connue (VeriteReperes) : c'est elle qui
-                 mesure l'erreur des repères en direct.
+                 terrain des repères à la trame F est donc connue (Verites, VeriteReperes) : c'est elle
+                 qui mesure l'erreur des repères en direct. « Deux visages (test) » (J8) : p03 et p05
+                 réduits de moitié, côte à côte (GLSL TOP « deux_visages ») ; deux vérités.
+                 Balayage (J8) : translation latérale lente qui fait sortir le visage du cadre.
   - « camera » : Video Device In TOP « camera » (AVFoundation). Son paramètre active est une
                  EXPRESSION, jamais une constante : vrai seulement si Source = Caméra ET la case
                  « Activer la caméra » (Active) ET le consentement de la séance (consentement.Session).
@@ -23,6 +25,8 @@ import TDFunctions as TDF
 class CaptureExt:
 
 	COTE = 768
+	# « Deux visages (test) » : (clé, décalage x en px) ; échelle 0,5, décalage y + 192 (deux_visages.frag).
+	DEUX = (('open-laugh', 0.0), ('closed-eyes', 384.0))
 
 	def __init__(self, ownerComp):
 		self.ownerComp = ownerComp
@@ -51,13 +55,43 @@ class CaptureExt:
 		ty = a * 12.0 * math.sin(2 * math.pi * 0.34 * f + 1.0)
 		th = a * math.radians(6.0) * math.sin(2 * math.pi * 0.22 * f + 0.5)
 		s = 1.0 + a * 0.05 * math.sin(2 * math.pi * 0.14 * f + 2.0)
+		# Balayage latéral (test de sortie du cadre, J8) : période 20 s à vitesse 1.
+		tx += float(p.Balayage.eval()) * math.sin(2 * math.pi * 0.05 * f)
 		return (tx, ty, th, s)
+
+	def ImagePortrait(self, cle):
+		"""TOP de la source TEST pour la clé du menu Portrait (expression de la Select TOP portrait)."""
+		if cle == 'deux':
+			return self.ownerComp.op('deux_visages')
+		return self.ownerComp.parent().op('donnees').Image(cle)
+
+	def Verites(self, trame, cle=None):
+		"""Repères attendus de chaque visage de la source TEST à la trame donnée (liste de 478 × 3,
+		pixels de l'image 768, y vers le bas) : un visage, ou deux pour « Deux visages (test) »."""
+		cle = cle or self.ownerComp.par.Portrait.eval()
+		dn = self.ownerComp.parent().op('donnees')
+		if cle == 'deux':
+			refs = []
+			for k, x0 in self.DEUX:
+				r = np.asarray(dn.Landmarks(k), np.float64).copy()
+				r[:, 0] = 0.5 * r[:, 0] + x0
+				r[:, 1] = 0.5 * r[:, 1] + 192.0
+				r[:, 2] = 0.5 * r[:, 2]
+				refs.append(r)
+		else:
+			refs = [np.asarray(dn.Landmarks(cle), np.float64)]
+		return [self._Transforme(r, trame) for r in refs]
 
 	def VeriteReperes(self, trame, cle=None):
 		"""Repères attendus (478 × 3, pixels de l'image 768, y vers le bas) de la source TEST à la
-		trame donnée : repères figés du portrait (data/landmarks.json) passés par Mouvement(trame)."""
-		cle = cle or self.ownerComp.par.Portrait.eval()
-		ref = np.asarray(self.ownerComp.parent().op('donnees').Landmarks(cle), np.float64)
+		trame donnée : repères figés du portrait (data/landmarks.json) passés par Mouvement(trame).
+		Un seul visage : pour « Deux visages (test) », utiliser Verites()."""
+		v = self.Verites(trame, cle)
+		if len(v) != 1:
+			raise ValueError('Deux visages : utiliser Verites()')
+		return v[0]
+
+	def _Transforme(self, ref, trame):
 		tx, ty, th, s = self.Mouvement(trame)
 		c = self.COTE / 2.0
 		ct, st = math.cos(th), math.sin(th)

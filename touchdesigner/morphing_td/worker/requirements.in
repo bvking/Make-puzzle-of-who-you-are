@@ -4,3 +4,5 @@ mediapipe==1.2.3
 numpy==2.5.5
 opencv-python-headless==5.1.0.95
 websockets
+# J8 (rajeunissement avancé FRAN, processus fran_worker.py) : roue cp312 macOS arm64, CoreML EP inclus.
+onnxruntime==1.32.0
